@@ -1,56 +1,25 @@
 ﻿# Cool Curves
 
-The "Cool Curves" package is a part of the Ryzhand Overlay project, which provides a fully craft-able overlay executor. This example demonstrates how to configure and set temperature-related settings in the system_settings.ini file for different temperature ranges.
+Пакет **Cool Curves** записывает готовые профили температурных кривых охлаждения в `/atmosphere/config/system_settings.ini` (секция `tc`).
 
-## Configuration
+## Профили температур (`package.ini`)
 
-To configure the temperature-related settings yourself, follow these steps:
+В пакете доступны четыре пресета максимальной температуры: **54°C**, **56°C**, **58°C** и **60°C** (`[Max Temp 54°C]`, `[Max Temp 56°C]`, `[Max Temp 58°C]`, `[Max Temp 60°C]`). Перед применением каждый пресет создаёт резервную копию `system_settings.ini.bak` и задаёт:
 
-1. Make sure you have the necessary tools and files for the Ryazhahand-Overlay project.
-2. Locate the `package.ini` file in the `examples/Cool Curves` directory.
-3. Open the `package.ini` file in a text editor.
+- `tskin_rate_table_console_on_fwdbg` — таблица оборотов в доке
+- `tskin_rate_table_handheld_on_fwdbg` — таблица оборотов в портативном режиме
+- `holdable_tskin` / `touchable_tskin` — `u32!0xEA60` (`60000`)
 
-## Temperature Settings
+## Установка
 
-The `package.ini` file contains temperature settings for different temperature ranges. Each temperature range is associated with specific configurations for the console and handheld devices. Here are the available temperature ranges and their configurations:
+1. Скопируйте папку `Cool Curves/` в `/switch/.packages/Cool Curves/`.
+2. Откройте пакет в разделе **Пакеты** меню Ryzhand и выберите нужный температурный предел.
+3. Перезагрузите консоль для применения параметров `system_settings.ini`.
 
-### Max Temp 54°C
+> [!WARNING]
+> Изменение кривых охлаждения напрямую влияет на температурный режим и уровень шума вентилятора. Перед правкой убедитесь, что понимаете значения параметров.
 
-- Console: `tskin_rate_table_console_on_fwdbg`: [[-1000000, 40000, 0, 0], [36000, 43000, 51, 51], [43000, 49000, 51, 128], [49000, 54000, 128, 255], [54000, 1000000, 255, 255]]
-- Handheld: `tskin_rate_table_handheld_on_fwdbg`: [[-1000000, 40000, 0, 0], [36000, 43000, 51, 51], [43000, 49000, 51, 128], [49000, 54000, 128, 255], [54000, 1000000, 255, 255]]
-- `holdable_tskin`: 60000 (hex value: 0xEA60)
-- `touchable_tskin`: 60000 (hex value: 0xEA60)
-
-### Max Temp 56°C
-
-- Console: `tskin_rate_table_console_on_fwdbg`: [[-1000000, 40000, 0, 0], [36000, 43000, 51, 51], [43000, 49000, 51, 128], [49000, 56000, 128, 255], [56000, 1000000, 255, 255]]
-- Handheld: `tskin_rate_table_handheld_on_fwdbg`: [[-1000000, 40000, 0, 0], [36000, 43000, 51, 51], [43000, 49000, 51, 128], [49000, 56000, 128, 255], [56000, 1000000, 255, 255]]
-- `holdable_tskin`: 60000 (hex value: 0xEA60)
-- `touchable_tskin`: 60000 (hex value: 0xEA60)
-
-### Max Temp 58°C
-
-- Console: `tskin_rate_table_console_on_fwdbg`: [[-1000000, 40000, 0, 0], [36000, 43000, 51, 51], [43000, 49000, 51, 128], [49000, 58000, 128, 255], [58000, 1000000, 255, 255]]
-- Handheld: `tskin_rate_table_handheld_on_fwdbg`: [[-1000000, 40000, 0, 0], [36000, 43000, 51, 51], [43000, 49000, 51, 128], [49000, 58000, 128, 255], [58000, 1000000, 255, 255]]
-- `holdable_tskin`: 60000 (hex value: 0xEA60)
-- `touchable_tskin`: 60000 (hex value: 0xEA60)
-
-### Max Temp 60°C
-
-- Console: `tskin_rate_table_console_on_fwdbg`: [[-1000000, 40000, 0, 0], [36000, 43000, 51, 51], [43000, 49000, 51, 128], [49000, 60000, 128, 255], [60000, 1000000, 255, 255]]
-- Handheld: `tskin_rate_table_handheld_on_fwdbg`: [[-1000000, 40000, 0, 0], [36000, 43000, 51, 51], [43000, 49000, 51, 128], [49000, 60000, 128, 255], [60000, 1000000, 255, 255]]
-- `holdable_tskin`: 60000 (hex value: 0xEA60)
-- `touchable_tskin`: 60000 (hex value: 0xEA60)
-
-## Important Notes
-
-- Before modifying any settings, it is recommended to create a backup of the original `system_settings.ini` file.
-- Ensure that you understand the consequences of changing the temperature settings and their impact on your system's performance and stability.
-
-
-## Acknowledgments
-
-Special thanks to B3711.
+Благодарность: **B3711**.
 
 ---
-Автор (Ryzha-адаптация): Dimasick-git
+Автор (Ryzha-адаптация): **Dimasick-git**

@@ -1,76 +1,115 @@
-# Ryazhahand-Overlay
+<p align="center">
+  <img src=".pics/ryazhahand.png" width="160" alt="Логотип Ryzhand Overlay">
+</p>
 
-**EN:** Standalone Tesla overlay menu for Nintendo Switch (Atmosphere CFW), powered by its own [libryazhahand](https://github.com/Dimasick-git/libryazhahand) library. Ships Ryazha LED control, audio sound packs, PNG wallpaper, custom TXT reader. Requires `nx-ovlloader`. HOS 16.0.0+. License: GPL-2.0.
+<h1 align="center">Ryzhand Overlay</h1>
+
+<p align="center">
+  Самостоятельное Tesla-меню для Nintendo Switch (Atmosphere CFW) на базе <a href="https://github.com/Dimasick-git/libryazhahand-deko">libryazhahand</a> — гибкий интерпретатор <code>.ini</code>-пакетов и лаунчер других оверлеев с живым размытием фона через GPU (<code>deko3d</code>), модулем подсветки <strong>Ryazha-LED</strong>, звуковыми пакетами и PNG-обоями.
+</p>
+
+<p align="center">
+  <a href="https://github.com/Dimasick-git/Ryazhahand-Overlay/releases/latest"><img src="https://img.shields.io/github/v/release/Dimasick-git/Ryazhahand-Overlay?style=flat-square&label=%D0%A0%D0%B5%D0%BB%D0%B8%D0%B7&color=d97706" alt="Последний релиз"></a>
+  <a href="https://github.com/Dimasick-git/Ryazhahand-Overlay/releases"><img src="https://img.shields.io/github/downloads/Dimasick-git/Ryazhahand-Overlay/total?style=flat-square&label=%D0%A1%D0%BA%D0%B0%D1%87%D0%B8%D0%B2%D0%B0%D0%BD%D0%B8%D0%B9&color=2e7d32" alt="Всего скачиваний"></a>
+  <img src="https://img.shields.io/badge/Switch-Atmosphere%20%7C%20HOS%2016.0.0%2B-E60012?style=flat-square&logo=nintendoswitch&logoColor=white" alt="Nintendo Switch Atmosphere HOS 16.0.0+">
+  <img src="https://img.shields.io/badge/%D0%AF%D0%B7%D1%8B%D0%BA%D0%B8-14%20(RU)-2563eb?style=flat-square" alt="14 языков, русский по умолчанию">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/Dimasick-git/Ryazhahand-Overlay?style=flat-square&label=%D0%9B%D0%B8%D1%86%D0%B5%D0%BD%D0%B7%D0%B8%D1%8F&color=475569" alt="Лицензия GPL-2.0"></a>
+</p>
+
+<p align="center">
+  <a href="#возможности">Возможности</a>
+  · <a href="#установка">Установка</a>
+  · <a href="#использование">Использование</a>
+  · <a href="#документация">Документация</a>
+  · <a href="#сборка-из-исходников">Сборка</a>
+  · <a href="#экосистема-ryzha">Экосистема</a>
+  · <a href="docs/CHANGELOG_RU.md">Изменения</a>
+</p>
 
 ---
 
-## Что это
+## Возможности
 
-Самостоятельное Tesla-меню для Switch — гибкий интерпретатор `.ini`-пакетов и host для других оверлеев (RCU, статус-мониторов и т.д.). Работает на собственной библиотеке [libryazhahand](https://github.com/Dimasick-git/libryazhahand).
+### Движок `.ini`-пакетов
+- **Файловые операции на SD без выхода в HBL**: `mkdir`, `copy`, `move`, `delete`, `rename`, `touch`, `unzip`, зеркалирование каталогов (`mirror-copy`, `mirror-delete`).
+- **Сеть и синхронизация времени**: `download` / `download-no-retry` по HTTPS с опциональной авто-NTP-синхронизацией (`ntp-sync`) перед загрузками.
+- **Правка конфигов и динамические источники**: `set-ini-val` / `set-json-val` (создание, переименование и удаление секций/ключей), источники данных `list_source`, `file_source`, `ini_file_source`, `json_file_source`, `hex_file_source` с wildcard-масками.
+- **Патчи бинарных файлов и модов**: `hex-by-offset`, `hex-by-string`, `hex-by-decimal`, `hex-by-custom-offset`, конвертация `pchtxt2ips` и `pchtxt2cheat`.
+- **Управление системой и оверлеями**: запуск других `.ovl` (`open`), запуск `.ini`-сценариев (`exec`), управление сисмодулями (`module start/stop <TID>`, `ipc-exec`), перезагрузка в Hekate/конфиги/UMS (`reboot`, `shutdown`).
+- **Условия и директивы**: плейсхолдеры `{if_null}`, `{if_==}`, `{if_>}`, `{if_version_>=}`, `{crc32(...)}`, `{ovl_version(...)}`; проверки `path_exists`, `ipc_exists`, `module_exists`, `module_is_active`, `matching_txt_line`, `matching_hex_val`, `matching_ini_val` (включая отрицания `!`); директивы `;visibility_condition=`, `;toggle_state_condition=`, `;hold=true`, `;device_state=`, `;hos_version=`, `;ams_version=`, `;ram_size_gb=`, блоки `erista:`, `mariko:`, `try:`.
 
-## Что умеет
+### Оформление, GPU-стекло и интерфейс
+- **Живой размытый фон через GPU (`libglass` / `deko3d`)**: размытие игры и меню HOME под интерфейсом (переключатель **«Размытие GPU»** в настройках темы, поддерживается в актуальной ветке `2.5.2`).
+- **Темы и стиль Switch 2**: 18+ встроенных тем (по умолчанию `Ryazha_Amber_mode`), скруглённый стиль Switch 2, динамический логотип, цветовые таблицы, RGB-выбор цвета текста и эффект переходов («Эффект лестницы»).
+- **PNG-обои**: загрузка пользовательских `.png` из `/config/ryazhahand/wallpapers/` с декодированием `libpng` на лету и цветовыми фильтрами (`Normal`, `Red`, `Green`, `Blue`, `Sepia`, `Invert`).
+- **Звуковые пакеты и отклик**: `.zip`-паки с WAV-звуками из `/config/ryazhahand/sounds/` (встроенный `default.zip` работает сразу из коробки), раздельные тумблеры (навигация, подтверждение, отмена, упор) и виброотклик.
+- **Виджет и читалка TXT**: настраиваемый виджет (часы, батарея, температура SoC и PCB, фон и рамка), а также встроенная **читалка TXT** (`/switch/RyazhenkaAI/data/`, UTF-8 перенос строк, смена шрифта).
+- **14 языков**: полная локализация меню (`ru` по умолчанию, `en`, `uk`, `de`, `es`, `fr`, `it`, `ja`, `ko`, `nl`, `pl`, `pt`, `zh-cn`, `zh-tw`).
 
-Движок пакетов:
+### Управление, уведомления и Ryazha-LED
+- **Управление и ввод**: навигация левым стиком, настройка времени удержания `A` (`0.5–5.0 с`), открытие жестом свайпа (`swipe_to_open`), режим панели справа и поддержка контроллеров в стиле **GameCube** (`NpadGc`).
+- **Уведомления**: настройка категорий (инфо/успехи/предупреждения/ошибки), длительности, максимума слотов, тихого режима, горячей клавиши API и внешних `.notify`-уведомлений.
+- **Лаунчер оверлеев и обновления**: список других `.ovl` с избранным (`X`), сканер обновлений оверлеев и встроенное обновление самого Ryzhand (`payloads/ryzhand_updater.bin` + `sdout.zip`).
+- **Ryazha-LED (`0100000000000ED1`)**: единый фоновый sysmodule с автоопределением ревизии консоли — GPIO PWM кнопки HOME на Switch Lite и `hidsys` notification LED Joy-Con на Erista / Mariko / OLED. Режимы: **Выкл / Постоянно / Пульсация / Плавный / При нажатии** + яркость (`0–100%`). Подробнее — [`docs/RYAZHA_LED.md`](docs/RYAZHA_LED.md).
 
-- Файловая работа на SD: создание, копирование, перемещение, удаление, .zip-распаковка без выхода в HBL.
-- HTTPS-загрузка файлов прямо из меню; авто-NTP-синхронизация часов перед загрузками.
-- Правка `.ini` (ключи, значения, секции), `ini_file_source` с wildcard-путями и накоплением.
-- Hex-патчи бинарей по смещению, конвертация IPS / pchtxt.
-- Запуск других `.ovl` оверлеев (RCU, Status Monitor и т.д.) + уведомление, если файл оверлея отсутствует.
-- Управление сисмодулями из пакетов: `module` (start/stop по program ID), `ipc-exec`, `ntp-sync`, `refresh-return`, `refresh combos`.
-- Условные плейсхолдеры `{if_null}` / `{if_==}` / `{if_>}` / `{if_version_>=}` и др., `{crc32(<путь>)}`, `{ovl_version(<путь>)}` (+ совместимый alias для сторонних пакетов).
-- Standalone-условия в пакетах: `path_exists`, `ipc_exists`, `module_exists`, `module_is_active`, `matching_txt_line`, `matching_hex_val`, `matching_ini_val` (все с `!`-отрицанием).
-- Директивы меню: `;visibility_condition=`, `;toggle_state_condition=`, `;hold=true` (удержание A с прогрессом), `;device_state=`, `;hos_version=`, `;ams_version=`, `;ram_size_gb=`.
-
-Настройки и UI:
-
-- Ввод: навигация левым стиком (вкл/выкл), настраиваемое время удержания A (0.5–5 с).
-- Уведомления: вкл/выкл по категориям (инфо/успехи/предупреждения/ошибки), длительность показа, максимум слотов, тихий режим, hotkey-переключатель API-уведомлений.
-- Сканер обновлений оверлеев (ручной запуск «Проверить обновления», чтобы не блокировать загрузки).
-- Темы + выбор цвета текста (color picker), динамический логотип, эффекты переходов.
-
-Ryazha-кастомы:
-
-- Ryazha-LED — управление подсветкой Joy-Con/Switch Lite: режимы Откл/Постоянно/Пульсация/Плавный/При нажатии + яркость (модули в `extra/sysmodules/ryazha-led/`, подробности в `docs/RYAZHA_LED.md`).
-- Звуковые пакеты (WAV из ZIP'ов в `/config/ryazhahand/sounds/`) + раздельные тумблеры звука: навигация/подтверждение/отмена/стена.
-- PNG-обои (`/config/ryazhahand/wallpaper.png`, libpng) + цветовой фильтр (Normal/Red/Green/Blue/Sepia/Invert).
-- TXT-читалка (UTF-8 word-wrap, смена шрифта, из `/switch/RyazhenkaAI/data/`), конвертация модов.
-- Локализация: 14 языков, дефолт — русский.
-
-> Текущая линия релизов — 2.3.x.
+---
 
 ## Установка
 
-1. Atmosphere CFW.
-2. `nx-ovlloader` (https://github.com/Dimasick-git/nx-ovlloader или совместимый).
-3. Скачать релиз и распаковать `sdout.zip` в корень SD. В архиве:
-   - `switch/.overlays/ovlmenu.ovl` — главный overlay.
-   - `config/ryazhahand/` — конфиг + языки + дефолтные ассеты.
-   - `atmosphere/` — sysmodule Ryazha-LED (если используется).
-4. Запустить консоль. Открывать через Tesla hotkey (по умолчанию `L + ↓ + R-stick`).
+1. Убедитесь, что на консоли установлена **Atmosphere CFW** и прошивка **HOS 16.0.0+**.
+2. Скачайте актуальный **`sdout.zip`** со страницы [Releases](https://github.com/Dimasick-git/Ryazhahand-Overlay/releases/latest).
+3. Распакуйте содержимое архива в **корень SD-карты** с заменой файлов.
+4. Перезагрузите консоль и откройте меню комбинацией **`L + R + D-pad ↑`** (или свайпом, если включён в настройках; комбинацию можно сменить в **Настройки → Комбинация**).
+
+### Что входит в `sdout.zip`
+
+| Путь в архиве | Назначение |
+| --- | --- |
+| `switch/.overlays/ovlmenu.ovl` | Основной оверлей **Ryzhand** |
+| `switch/Ryazhahand-Reload/Ryazhahand-Reload.nro` | Хелпер перезагрузки из состава `nx-ovlloader` |
+| `atmosphere/contents/420000000007E51A/` и `420000000007E51B/` | Загрузчик оверлеев [`nx-ovlloader`](https://github.com/Dimasick-git/nx-ovlloader) |
+| `atmosphere/contents/0100000000000ED1/` | Sysmodule [`Ryazha-LED`](docs/RYAZHA_LED.md) |
+| `atmosphere/exefs_patches/audio_mastervolume/*.ips` | IPS-патчи регулировки общей громкости |
+| `config/ryazhahand/` | Конфиг (`config.ini`), 14 языков (`lang/*.json`), темы (`themes/*.ini`), звуки (`sounds/default.zip`), апдейтер (`payloads/ryzhand_updater.bin`) |
+
+> [!NOTE]
+> При обновлении со старых сборок, где использовались два отдельных LED-сисмодуля (`atmosphere/contents/0100000000000895/` и `0100000000000FED/`), удалите эти две папки вручную, чтобы не конфликтовать с единым модулем `0100000000000ED1`.
+
+---
 
 ## Использование
 
-- Главное меню — список доступных overlay'ев и пакетов.
-- Корневой пункт **Пакеты** — список папок из `/switch/.packages/<имя>/` с `package.ini`. Подробности формата — `docs/PACKAGES_RU.md`.
-- Корневой пункт **Overlays** — другие `.ovl` файлы из `/switch/.overlays/`.
-- Навигация и шорткаты — `docs/UI_RU.md`.
+- **Пакеты** — все папки вида `/switch/.packages/<имя>/` с файлом `package.ini`. Подробный справочник команд — [`docs/PACKAGES_RU.md`](docs/PACKAGES_RU.md), готовые примеры — [`examples/`](examples/README.md).
+- **Оверлеи** — другие `.ovl` из `/switch/.overlays/` (`A` — запуск, `X` — добавить в избранное).
+- **Настройки** — горячие клавиши, язык, тема, звуки, обои, виджет, размытие GPU, Ryazha-LED и обновления. Описание экранов — [`docs/UI_RU.md`](docs/UI_RU.md).
 
-Минимальный package.ini:
+Минимальный `/switch/.packages/HelloWorld/package.ini`:
 
 ```ini
 [Привет, мир]
-echo Hello, world!
+notify 'Привет из Ryzhand!'
 ```
+
+---
 
 ## Документация
 
-- `docs/UI_RU.md` — навигация, hotkeys, экраны.
-- `docs/PACKAGES_RU.md` — формат `.ini` пакетов, команды.
-- `docs/INTEGRATION_RU.md` — связи с другими проектами экосистемы Ryazha.
-- `docs/RYAZHA_LED.md` — LED-модуль (Solid / Breathing / OnPress режимы).
+| Документ | Содержание |
+| --- | --- |
+| [`docs/UI_RU.md`](docs/UI_RU.md) | Навигация, комбинации клавиш, все разделы настроек и читалка TXT |
+| [`docs/PACKAGES_RU.md`](docs/PACKAGES_RU.md) | Формат `package.ini`, команды, условия, директивы и плейсхолдеры |
+| [`docs/RYAZHA_LED.md`](docs/RYAZHA_LED.md) | Архитектура Ryazha-LED, API `ryz::led`, формат `led.ini` и сборка sysmodule |
+| [`docs/INTEGRATION_RU.md`](docs/INTEGRATION_RU.md) | Интеграция с экосистемой Ryzha и библиотекой `libryazhahand` |
+| [`docs/CHANGELOG_RU.md`](docs/CHANGELOG_RU.md) | История изменений по релизам |
+| [`docs/RELEASE_NOTES_DEKO3D.md`](docs/RELEASE_NOTES_DEKO3D.md) | Заметки к ветке `2.5.2` с размытием через `deko3d` (`libglass`) |
+| [`examples/README.md`](examples/README.md) | Каталог готовых примеров пакетов |
+| [`extra/README.md`](extra/README.md) | Скрипты для ПК (`pchtxt2ips`, `rar2zip`, уведомления по FTP) и sysmodules |
+
+---
 
 ## Сборка из исходников
+
+Для локальной сборки требуется окружение **devkitPro / devkitA64** (`libnx` и библиотеки `switch-curl`, `switch-zlib`, `switch-libpng`, `switch-mbedtls`, `switch-bzip2`, `switch-libjpeg-turbo`, `switch-glm`, `switch-libjson-c`).
 
 ```sh
 git clone --recurse-submodules https://github.com/Dimasick-git/Ryazhahand-Overlay.git
@@ -79,14 +118,35 @@ export DEVKITPRO=/opt/devkitpro
 make
 ```
 
-Результат — `out/ovlmenu.ovl`. CI workflow: `.github/workflows/release.yml` собирает `ovlmenu.ovl` + `lang.zip` + полный `sdout.zip` с ассетами (sounds, themes, payloads, nx-ovlloader бинарь).
+Итог сборки размещается в `out/` (`switch/.overlays/ovlmenu.ovl`, локали, темы, звуки, sysmodule и `nx-ovlloader`). Для упаковки готового архива используется `scripts/package_sdout.sh`:
 
-## Ассеты по умолчанию
+```sh
+bash scripts/package_sdout.sh out release/sdout.zip
+```
 
-`scripts/bundle_upstream_assets.sh` тянет дефолтные звуки, темы и payloads из vendored-сабмодуля в `vendor/` и пакует в релизный `sdout.zip`. Локальные правки (PNG обои, LED конфиги) кладутся в `config/ryazhahand/` поверх дефолтов. Сабмодули обновляются автоматически каждые 6 часов (workflow `sync_submodules.yml` с проверочной сборкой перед пушем).
+Дополнительные флаги сборки:
+- `LED_SKIP_FETCH=1 make` — пропустить сборку sysmodule `Ryazha-LED`.
+- `UPSTREAM_SKIP_FETCH=1 make` — не собирать `nx-ovlloader` из подмодуля.
+- `UPSTREAM_SKIP_ASSETS=1 make` — быстрая сборка оверлея без копирования ассетов в `out/`.
 
-## Лицензия
+В репозитории настроены CI/CD workflow в [`.github/workflows/`](.github/workflows/): `build.yml` (проверка сборки), `release.yml` (публикация `sdout.zip` с автоизвлечением заметок из `docs/CHANGELOG_RU.md`) и `sync_submodules.yml` (периодическая синхронизация подмодулей с проверочной сборкой). Ассеты по умолчанию собирает [`scripts/bundle_upstream_assets.sh`](scripts/bundle_upstream_assets.sh) поверх локальных конфигов из [`config/ryazhahand/`](config/ryazhahand/).
 
-GPL-2.0. Атрибуции — `common/README.md` (Studious-Pancake и др.).
+---
 
-Авторы: Dimasick-git (Ryazhahand, LED-модуль, аудио, обои, TXT reader). В основе — открытый код ppkantorski и контрибьюторов (атрибуции — `common/README.md`, `SUB_LICENSE`).
+## Экосистема Ryzha
+
+| Проект | Назначение |
+| --- | --- |
+| [`libryazhahand`](https://github.com/Dimasick-git/libryazhahand) / [`libryazhahand-deko`](https://github.com/Dimasick-git/libryazhahand-deko) | Базовая библиотека интерфейса Tesla (`tsl::`), утилит (`ult::`) и GPU-стекла (`libglass`) |
+| [`nx-ovlloader`](https://github.com/Dimasick-git/nx-ovlloader) | Системный загрузчик оверлеев и релоадер |
+| [`RCU`](https://github.com/Dimasick-git/RCU) | Разгон, вольтажи, тайминги и мониторинг Tegra X1+ |
+| [`RyazhaTune`](https://github.com/Dimasick-git/RyazhaTune) | Фоновый аудиоплеер для Switch |
+| [`Ryazha-Status-Monitor`](https://github.com/Dimasick-git/Ryazha-Status-Monitor) | Мониторинг температур, частот и FPS |
+
+---
+
+## Лицензия и благодарности
+
+- Основной код оверлея распространяется под лицензией **GPL-2.0** ([`LICENSE`](LICENSE)).
+- Сисмодуль `Ryazha-LED` распространяется под лицензией **MIT** ([`extra/sysmodules/ryazha-led/LICENSE`](extra/sysmodules/ryazha-led/LICENSE); основан на проектах `liteswitch` от Zach van Welzen и `sys-notif-LED` от Xc987).
+- Автор проекта и доработок (Ryzhand, `Ryazha-LED`, аудиопаки, PNG-обои, читалка TXT, стекло `deko3d`) — **Dimasick-git**. В основе — открытый код **ppkantorski** и контрибьюторов (полные атрибуции — [`common/README.md`](common/README.md) и [`SUB_LICENSE`](SUB_LICENSE)).

@@ -1,6 +1,6 @@
 # Changelog
 
-Все заметные изменения Ryazhahand-Overlay. Формат заголовков `## [vX.Y.Z]`
+Все заметные изменения **Ryzhand Overlay** (`Ryazhahand-Overlay`). Формат заголовков `## [vX.Y.Z]`
 используется workflow'ом релиза (`.github/workflows/release.yml`) для
 автоизвлечения заметок к релизу.
 
@@ -116,5 +116,5 @@ RELEASE.ini bump — tag is created automatically.
 
 ## [v2.2.x]
 
-- Базовая ветка форка Ryzhand-Overlay (ppkantorski): файловые операции на SD,
+- Базовая ветка (ppkantorski): файловые операции на SD,
   HTTPS-загрузка, правка `.ini`, hex/IPS/pchtxt патчи, запуск сторонних `.ovl`.

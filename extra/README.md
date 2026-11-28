@@ -1,18 +1,18 @@
 # extra/
 
-Сторонние утилиты вокруг Ryazhahand-Overlay. Часть исполняется на ПК, часть — sysmodules в `atmosphere/contents/`.
+Вспомогательные скрипты для ПК и фоновые системные модули (`sysmodules`), дополняющие **Ryzhand Overlay** (`Ryazhahand-Overlay`).
 
 ## Скрипты для ПК
 
-- `pchtxt2ips.py` — конвертер pchtxt модов в IPS.
-- `rar2zip.py` — конвертация .rar архивов модов в .zip (Ryzhand читает только zip).
-- `ryazhahand_notify.py` — отправка push-уведомлений в Ryazhand по HTTP (для интеграции с домашней автоматизацией).
-
-Запускаются под Python 3.10+, требуют только stdlib.
+| Скрипт | Назначение | Зависимости |
+| --- | --- | --- |
+| [`pchtxt2ips.py`](pchtxt2ips.py) | Конвертер `.pchtxt`-патчей в бинарный формат `.ips` | Python 3.10+ (только stdlib) |
+| [`rar2zip.py`](rar2zip.py) | Рекурсивная перепаковка `.rar`-архивов в `.zip` | Python 3.10+, `pyunpack` и WinRAR / 7-Zip / `p7zip` |
+| [`ryazhahand_notify.py`](ryazhahand_notify.py) | Интерактивная отправка `.notify`-уведомлений на консоль по **FTP** в `/config/ryazhahand/notifications/` | Python 3.10+, `prompt_toolkit` |
 
 ## Sysmodules
 
-См. [`sysmodules/README.md`](sysmodules/README.md). Главный — `ryazha-led` (управление подсветкой Joy-Con / Switch Lite HOME).
+Подробности по системным модулям для `atmosphere/contents/` — в [`sysmodules/README.md`](sysmodules/README.md). Основной модуль — `ryazha-led` (управление подсветкой Joy-Con и кнопки HOME на Switch Lite).
 
 ---
 Автор: **Dimasick-git**

@@ -1,39 +1,20 @@
-# l4t_reboot - Ubuntu Helper Function (deprecated)
+# l4t_reboot *(устарел)*
 
-"l4t_reboot" is an Ubuntu helper function designed to streamline the handling of L4T (Linux for Tegra) reboots. This tool provides a convenient way to manage and execute reboot operations on your Ubuntu-based system.
+Вспомогательный скрипт для **Ubuntu L4T** (Linux for Tegra), упрощающий перезагрузку обратно в систему через правку конфигурации Hekate.
 
-## Purpose
+> [!NOTE]
+> Это утилита для Linux-окружения (не `.ini`-пакет для оверлея). Для перезагрузки напрямую из меню пакетов Ryzhand используйте корневой [`examples/package.ini`](../package.ini).
 
-The purpose of l4t_reboot is to simplify the process of handling L4T reboots in an Ubuntu environment. It offers a set of functions and utilities that assist in managing the reboot process smoothly and efficiently.
+## Возможности
 
-## Features
+- Резервное копирование и обновление `/media/<user>/SWITCH SD1/bootloader/hekate_ipl.ini`.
+- Скрипт установки [`install.sh`](install.sh) и основной Python-скрипт [`l4t_reboot.py`](l4t_reboot.py).
 
-- **Easy Reboot Execution**: l4t_reboot provides a straightforward method to initiate L4T reboots from your Ubuntu system, eliminating the need for complex commands or manual intervention.
+## Использование
 
-- **Ubuntu-Specific Setup**: This utility includes specific files, such as `config.ini`, that are tailored for Ubuntu setups. The `config.ini` file assumes a third entry in `hekate_ipl.ini` for your Linux setup, allowing for seamless integration with Ubuntu-based systems.
+1. Убедитесь, что в `hekate_ipl.ini` настроена третья запись загрузки для Ubuntu L4T.
+2. Запустите `install.sh` или выполните `python3 l4t_reboot.py` в среде Ubuntu L4T.
 
-## Getting Started
+## Лицензия
 
-To use l4t_reboot on your Ubuntu system, follow these steps:
-
-1. Clone or download this repository to your local machine.
-
-2. Ensure that you have the necessary prerequisites installed, including a working Ubuntu environment and the required dependencies.
-
-3. Configure `config.ini` to match your specific Linux setup. Make sure to set the appropriate entries in `hekate_ipl.ini` for successful execution.
-
-4. Execute the `l4t_reboot.py` script to initiate the L4T reboot. You can either run the script directly or utilize the provided helper functions for more convenient usage.
-
-Note: It is essential to review and understand the implications of rebooting your system before executing any commands. Ensure that you have saved any necessary data or configurations to prevent data loss or system instability.
-
-## Contributions
-
-Contributions to l4t_reboot are welcome! If you have any improvements, bug fixes, or additional features to suggest, please feel free to submit a pull request.
-
-## License
-
-This project is licensed under the [CC-BY-NC-4.0 License](LICENSE).
-
-Copyright (c) 2023 Dimasick-git
-
-All rights reserved.
+Распространяется под лицензией CC-BY-4.0 (см. [`SUB_LICENSE`](../../SUB_LICENSE)). Copyright (c) 2023 Dimasick-git.

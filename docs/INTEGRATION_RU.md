@@ -1,55 +1,56 @@
-# Интеграция с экосистемой Ryazha
+# Интеграция с экосистемой Ryzha
 
-Ryzhand Overlay — часть семейства проектов одного автора. Все они построены на общей библиотеке [libryazhahand](https://github.com/Dimasick-git/libryazhahand) (форк libryazhahand/libtesla).
+**Ryzhand Overlay** (`Dimasick-git/Ryazhahand-Overlay`) — корневой элемент семейства оверлеев и системных утилит для Nintendo Switch (Atmosphere CFW). Проекты экосистемы используют общую библиотеку UI, сетевых и файловых утилит [`libryazhahand`](https://github.com/Dimasick-git/libryazhahand) / [`libryazhahand-deko`](https://github.com/Dimasick-git/libryazhahand-deko) и системный загрузчик [`nx-ovlloader`](https://github.com/Dimasick-git/nx-ovlloader).
 
-## Связанные оверлеи и модули
+## Связанные проекты
 
-| Проект | Репозиторий | Роль |
-|--------|-------------|------|
-| **Ryzhand Overlay** | `Dimasick-git/Ryazhahand-Overlay` | Корневой оверлей, launcher для остальных. |
-| **libryazhahand** | `Dimasick-git/libryazhahand` | Общая библиотека UI / утилит. |
-| **RCU** | `Dimasick-git/RCU` | Разгон/мониторинг Tegra X1+, оверлей `ryazha-clk`. |
-| **RyazhaTune** | `Dimasick-git/RyazhaTune` | Фоновый аудио-плеер. |
-| **Ryazha-Status-Monitor** | `Dimasick-git/Ryazha-Status-Monitor` | Мониторинг температуры/FPS. Источник LED-модуля для Switch Lite. |
+| Проект | Репозиторий | Назначение |
+| --- | --- | --- |
+| **Ryzhand Overlay** | [`Dimasick-git/Ryazhahand-Overlay`](https://github.com/Dimasick-git/Ryazhahand-Overlay) | Корневое Tesla-меню, движок `.ini`-пакетов, лаунчер `.ovl` и управление LED |
+| **libryazhahand / libryazhahand-deko** | [`Dimasick-git/libryazhahand`](https://github.com/Dimasick-git/libryazhahand) / [`libryazhahand-deko`](https://github.com/Dimasick-git/libryazhahand-deko) | Библиотека UI (`tsl::`), утилиты (`ult::`) и слой GPU-размытия (`libglass` / `deko3d`) |
+| **nx-ovlloader** | [`Dimasick-git/nx-ovlloader`](https://github.com/Dimasick-git/nx-ovlloader) | Загрузчик оверлеев с пулом Applet и поддержкой релоадера (`Ryazhahand-Reload.nro`) |
+| **RCU** | [`Dimasick-git/RCU`](https://github.com/Dimasick-git/RCU) | Разгон, напряжения, тайминги и мониторинг Tegra X1+ |
+| **RyazhaTune** | [`Dimasick-git/RyazhaTune`](https://github.com/Dimasick-git/RyazhaTune) | Фоновый аудиоплеер для Switch |
+| **Ryazha-Status-Monitor** | [`Dimasick-git/Ryazha-Status-Monitor`](https://github.com/Dimasick-git/Ryazha-Status-Monitor) | Оверлей мониторинга температур, частот и FPS |
 
-## Общий стек
+## Архитектура стека
 
+```text
+               ┌───────────────────────────────────┐
+               │        nx-ovlloader (CFW)         │
+               └─────────────────┬─────────────────┘
+                                 ▼
+               ┌───────────────────────────────────┐
+               │       Ryzhand Overlay (.ovl)      │
+               │ • лаунчер .ovl и .ini-пакеты      │
+               │ • настройки, обои, звуки, LED UI  │
+               └────────┬─────────────────┬────────┘
+                        │                 │
+             запуск .ovl│                 │sdmc:/config/ryazhahand/led.ini
+                        ▼                 ▼
+        ┌──────────────────────┐   ┌──────────────────────┐
+        │   Сторонние оверлеи  │   │   Ryazha-LED (.nsp)  │
+        │  RCU / StatusMonitor │   │   0100000000000ED1   │
+        └───────────┬──────────┘   └──────────────────────┘
+                    │
+                    ▼
+        ┌──────────────────────────────────────────┐
+        │   libryazhahand / libryazhahand-deko     │
+        │   tsl:: UI  •  ult:: утилиты  • libglass │
+        └──────────────────────────────────────────┘
 ```
-+--------------------------------------+
-| Ryzhand Overlay (корень) |
-| - запуск других .ovl |
-| - управление пакетами |
-| - LED, сканер обновлений |
-+--------------------------------------+
- | |
- v v
- +----------+ +-------------------+
- | RCU | | Ryazha-Status... |
- | ryazha- | | (мониторинг) |
- | clk.ovl | +-------------------+
- +----------+
- |
- v
- +-------------------+
- | libryazhahand | <- общий fork libryazhahand
- +-------------------+
-```
 
-## libryazhahand как общая зависимость
+## Общая зависимость `libryazhahand`
 
-Все оверлеи семейства подключают libryazhahand через `lib/libryazhahand/ryazhahand.mk`:
+Оверлеи семейства подключают библиотеку через подмодуль `lib/libryazhahand/` и файл правил `ryazhahand.mk`:
 
-```make
+```makefile
 include ${TOPDIR}/lib/libryazhahand/ryazhahand.mk
 ```
 
-Это даёт:
-- Единый Tesla-runtime (`tsl::`) во всех оверлеях.
-- Общие утилиты `ult::` (download, INI, JSON, hex).
-- Один стиль UI: одинаковые header'ы, list items, цвета.
-- Одно место для багфиксов и upstream-синков с `ppkantorski/libryazhahand`.
+В `Ryzhand Overlay` (начиная с `2.5.2`) в корневом `Makefile` также включается директива `USING_GLASS_DIRECTIVE := 1`, задействующая `libglass` (`deko3d`) для живого размытия кадра игры и меню HOME под интерфейсом оверлеев.
 
-libryazhahand подключён как git submodule в `lib/libryazhahand/`. Обновление — стандартное:
+Обновление подмодуля вручную:
 
 ```sh
 git submodule update --remote lib/libryazhahand
@@ -58,22 +59,12 @@ git commit -am "deps: bump libryazhahand"
 
 ## Запуск других оверлеев из Ryzhand
 
-Ryzhand работает как ovlloader-launcher: на главном экране есть раздел *Оверлеи*, где перечислены все `.ovl` в `/switch/.overlays/`. По нажатию `A` оверлей передаёт управление выбранному и сохраняет состояние, чтобы при `B` вернуться к Ryzhand.
+В разделе **Оверлеи** перечисляются все `.ovl`-модули из `/switch/.overlays/`. При выборе `A` Ryzhand передаёт управление целевому оверлею и сохраняет состояние возврата (`B` возвращает в меню Ryzhand). Публичный namespace `tsl::` сохранён совместимым как со сборками на `libryazhahand`, так и с классическими оверлеями на `libtesla`. В `.ini`-пакетах для вызова других оверлеев используется команда `open <путь_к_ovl> [аргументы]`.
 
-Совместимы любые оверлеи на libtesla **и** на libryazhahand — публичный API namespace `tsl::` оставлен идентичным upstream, чтобы один и тот же .ovl работал из обоих миров.
+## Взаимодействие с `Ryazha-LED`
 
-## Sysmodule-сторона LED
-
-LED-стек теперь объединён в один sysmodule `ryazha-led` (title `0100000000000ED1`), который ставится из `extra/sysmodules/ryazha-led/` вместе с оверлеем:
-
-- **Оверлейная сторона** — `source/ryazha_led/ryazha_led.{hpp,cpp}` — записывает только канонический `/config/ryazhahand/led.ini`.
-- **Sysmodule-сторона** — `ryazha-led.nsp` сам отслеживает изменение значений INI и автодетектом применяет либо `hidsysSetNotificationLedPattern` (Joy-Con / OLED), либо GPIO PWM HOME (Switch Lite). Отдельный trigger-файл не используется.
-
-Раньше использовались два отдельных модуля (`sys-notif-LED`, `liteswitch-led`) — сейчас единый.
-
-## Синхронизация с ppkantorski/libryazhahand
-
-В `libryazhahand` есть скрипт `scripts/sync_from_upstream.py` который пуллит коммиты с upstream'а и применяет к нашему дереву с inline-ребрендингом (`Ryzhand` → `Ryzhand` в визуальных строках, namespace `tsl::` не трогается). Запуск только вручную после code-review (cron убран, чтобы не ломал нашу subdir-структуру).
+- **Со стороны оверлея** (`source/ryazha_led/`) — сохраняет параметры в `/config/ryazhahand/led.ini`.
+- **Со стороны sysmodule** (`extra/sysmodules/ryazha-led/`, Title ID `0100000000000ED1`) — отслеживает изменения `led.ini` и в зависимости от модели консоли управляет либо GPIO PWM (Switch Lite), либо `hidsys` notification LED (Switch / OLED). Подробности в [`RYAZHA_LED.md`](RYAZHA_LED.md).
 
 ---
 Автор: **Dimasick-git**
