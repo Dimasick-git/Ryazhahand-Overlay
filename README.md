@@ -137,7 +137,7 @@ bash scripts/package_sdout.sh out release/sdout.zip
 
 | Проект | Назначение |
 | --- | --- |
-| [`libryazhahand`](https://github.com/Dimasick-git/libryazhahand) / [`libryazhahand-deko`](https://github.com/Dimasick-git/libryazhahand-deko) | Базовая библиотека интерфейса Tesla (`tsl::`), утилит (`ult::`) и GPU-стекла (`libglass`) |
+| [`libryazhahand-deko`](https://github.com/Dimasick-git/libryazhahand-deko) | Базовая библиотека интерфейса Tesla (`tsl::`), утилит (`ult::`) и GPU-стекла (`libglass`) |
 | [`nx-ovlloader`](https://github.com/Dimasick-git/nx-ovlloader) | Системный загрузчик оверлеев и релоадер |
 | [`RCU`](https://github.com/Dimasick-git/RCU) | Разгон, вольтажи, тайминги и мониторинг Tegra X1+ |
 | [`RyazhaTune`](https://github.com/Dimasick-git/RyazhaTune) | Фоновый аудиоплеер для Switch |
