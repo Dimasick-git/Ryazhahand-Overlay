@@ -7880,13 +7880,83 @@ public:
 
             createToggleListItem(list, PACKAGE_VERSIONS, usePackageVersions, "package_versions", false, true);
 
-            // Стекло (libglass): кадр выводит видеочип, под меню и оверлеями — живой размытый кадр игры. Выключено —
+            // Стекло (libglass): кадр выводит видеочип, под меню и оверлеями — живой размытый кадр игры. Сила — ползунок:
 
-            // как раньше, без видеочипа.
+            // Выкл (как раньше, без видеочипа) · 1…8, по умолчанию 5 — прежний вид. На лету здесь и в панели sys-quick,
+
+            // другие оверлеи прочтут glass_strength при запуске; glass_blur рядом — для прежних сборок.
 
             useGlassBlur = getBoolValue("glass_blur", true); // TRUE_STR default
 
-            createToggleListItem(list, GLASS_BLUR, useGlassBlur, "glass_blur", false, false);
+            {
+
+                static std::vector<std::string> glassLabels;
+
+                if (glassLabels.empty()) glassLabels = { OFF, "1", "2", "3", "4", "5", "6", "7", "8" };
+
+                auto* glassBar = new tsl::elm::NamedStepTrackBarV2(GLASS_BLUR, "", glassLabels,
+
+                    nullptr, nullptr, {}, "", false, false);
+
+                glassBar->setSimpleCallback([](s16 /*value*/, s16 index) {
+
+                    if (index < 0) return;
+
+                    if (ryzGlassSetStrength) ryzGlassSetStrength(static_cast<u8>(index));
+
+                    else if (ryzGlassSetEnabled) ryzGlassSetEnabled(index > 0);
+
+                    useGlassBlur = index > 0;
+
+                    setIniFileValue(RYZHAND_CONFIG_INI_PATH, RYZHAND_PROJECT_NAME, "glass_strength", ult::to_string(index));
+
+                    setIniFileValue(RYZHAND_CONFIG_INI_PATH, RYZHAND_PROJECT_NAME, "glass_blur", index > 0 ? TRUE_STR : FALSE_STR);
+
+                });
+
+                int strength = 5;
+
+                const std::string saved = parseValueFromIniSection(RYZHAND_CONFIG_INI_PATH, RYZHAND_PROJECT_NAME, "glass_strength");
+
+                if (!saved.empty()) strength = std::clamp(ult::stoi(saved), 0, 8);
+
+                else if (!useGlassBlur) strength = 0;
+
+                glassBar->setProgress(static_cast<u8>(strength));
+
+                list->addItem(glassBar);
+
+            }
+
+            // Вода в фоне: налита за интерфейсом окна, течёт при наклоне, плещется от тряски и пальца. Выключено по
+
+            // умолчанию; меняется на лету здесь и в панели sys-quick, другие оверлеи прочтут water_level при запуске.
+
+            {
+
+                static std::vector<std::string> waterLabels;
+
+                if (waterLabels.empty()) waterLabels = { OFF, "1/4", "1/3", "1/2" };
+
+                auto* waterBar = new tsl::elm::NamedStepTrackBarV2("Вода в фоне", "", waterLabels,
+
+                    nullptr, nullptr, {}, "", false, false);
+
+                waterBar->setSimpleCallback([](s16 /*value*/, s16 index) {
+
+                    if (index < 0) return;
+
+                    tsl::water::setLevel(index);
+
+                    setIniFileValue(RYZHAND_CONFIG_INI_PATH, RYZHAND_PROJECT_NAME, "water_level", ult::to_string(index));
+
+                });
+
+                waterBar->setProgress(static_cast<u8>(tsl::water::level.load(std::memory_order_acquire)));
+
+                list->addItem(waterBar);
+
+            }
 
         }
 
@@ -8785,6 +8855,34 @@ public:
                     createAndAddToggleListItem(list, LAUNCH_ARGUMENTS, false, USE_LAUNCH_ARGS_STR,
 
                         getValue(USE_LAUNCH_ARGS_STR), settingsIniPath, entryName);
+
+                // Плитка в меню HOME (sys-quick, «Мои оверлеи») — без перетаскивания и без открытого меню HOME.
+
+                {
+
+                    auto* tileItem = new tsl::elm::CompactToggleListItem("В меню HOME", tsl::dock::tilePinned(entryName), ON, OFF);
+
+                    tileItem->setStateChangedListener([this, tileItem](bool state) {
+
+                        tsl::Overlay::get()->getCurrentGui()->requestFocus(tileItem, tsl::FocusDirection::None);
+
+                        const int rc = tsl::dock::setTilePinned(this->entryName, this->title, state);
+
+                        if (rc == 1) return;
+
+                        tileItem->setState(!state);
+
+                        if (tsl::notification)
+
+                            tsl::notification->showNow(NOTIFY_HEADER + std::string(rc < 0 ? "В меню HOME уже 6 плиток"
+
+                                                                                           : "Плитка не записалась: карта занята"), 22);
+
+                    });
+
+                    list->addItem(tileItem);
+
+                }
 
     
 
@@ -17661,6 +17759,8 @@ public:
                 listItem->enableShortHoldKey();
 
                 listItem->enableLongHoldKey();
+
+                listItem->setDragPayload(overlayFileName, overlayName);  // зажать и тащить в меню HOME — плитка sys-quick
 
                 if (overlayVersionsShown()) {
 
