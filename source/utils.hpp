@@ -46,6 +46,8 @@
 
 #include <stdio.h>
 
+#include <zlib.h>   // crc32 (crc32File)
+
 #include <fnmatch.h>
 
 #include <numeric>
@@ -65,6 +67,18 @@ static std::atomic<bool> triggerExit(false);
 std::atomic<bool> exitingRyzhand{false};
 
 std::atomic<bool> isDownloadCommand{false};
+
+// Set (once, right where "open" actually queues its launch — never on a failed/no-op
+
+// "open") by the "open" command handler below. Consumed and reset in main.cpp's
+
+// handleInterpreterCompletion() to show LAUNCH_SYMBOL instead of CHECKMARK_SYMBOL on the
+
+// list item, since the usual "this finished, here's your checkmark" feedback is misleading
+
+// for a command that's actually about to hand off to another overlay.
+
+std::atomic<bool> lastCommandLaunchesOverlay{false};
 
 std::atomic<bool> commandSuccess{false};
 
@@ -204,7 +218,7 @@ void removeKeyComboFromOthers(const std::string& keyCombo) {
 
                 if (!existingCombo.empty() && tsl::hlp::comboStringToKeys(existingCombo) == targetKeys) {
 
-                    overlaySection["key_combo"] = "";
+                    overlaySection["key_combo"].clear();
 
                     overlaysModified = true;
 
@@ -222,7 +236,7 @@ void removeKeyComboFromOthers(const std::string& keyCombo) {
 
             } else {
 
-                comboListStr = "";
+                comboListStr.clear();
 
             }
 
@@ -234,7 +248,7 @@ void removeKeyComboFromOthers(const std::string& keyCombo) {
 
                 if (!comboList[i].empty() && tsl::hlp::comboStringToKeys(comboList[i]) == targetKeys) {
 
-                    comboList[i] = "";  // Clear ALL instances
+                    comboList[i].clear();  // Clear ALL instances
 
                     modified = true;
 
@@ -288,7 +302,7 @@ void removeKeyComboFromOthers(const std::string& keyCombo) {
 
                 if (!existingCombo.empty() && tsl::hlp::comboStringToKeys(existingCombo) == targetKeys) {
 
-                    packageSection["key_combo"] = "";
+                    packageSection["key_combo"].clear();
 
                     packagesModified = true;
 
@@ -312,9 +326,13 @@ void removeKeyComboFromOthers(const std::string& keyCombo) {
 
 }
 
-// Define default key combos (same as RyzhandSettingsMenu)
 
-static const std::array<std::string, 29> defaultCombos = {
+
+// Define default key combos (same as RyzhandSettingsMenu). Plain character arrays: nothing
+
+// to construct at start-up; every use reads them as text (compares, copies, const std::string&).
+
+static constexpr char defaultCombos[28][13] = {
 
     // Primary (Default) Combos – top priority, always first
 
@@ -384,9 +402,19 @@ static const std::array<std::string, 29> defaultCombos = {
 
 };
 
-// Global constant map for button and arrow placeholders
 
-const std::unordered_map<std::string, std::string> symbolPlaceholders = {
+
+// Button and arrow placeholders ({A}, {ZL}, {UP_ARROW}, ...) and their glyphs. No key is
+
+// part of another and no glyph contains a brace, so the order they are replaced in doesn't
+
+// change the result. A constant table of plain characters: nothing is built at start-up and
+
+// nothing needs relocating.
+
+struct SymbolPlaceholder { char key[20]; char glyph[4]; };
+
+static constexpr SymbolPlaceholder symbolPlaceholders[] = {
 
     {"{A}", ""},
 
@@ -451,6 +479,44 @@ const std::unordered_map<std::string, std::string> symbolPlaceholders = {
     {"{DIVIDER_SYMBOL}", ""}
 
 };
+
+
+
+// Replaces every symbol placeholder in source. True if anything was replaced.
+
+static bool replaceSymbolPlaceholders(std::string& source) {
+
+    if (source.find('{') == std::string::npos) return false;   // no placeholder possible
+
+    bool replaced = false;
+
+    for (const auto& p : symbolPlaceholders) {
+
+        const size_t keyLen = strlen(p.key), glyphLen = strlen(p.glyph);
+
+        size_t pos = 0;
+
+        while ((pos = source.find(p.key, pos, keyLen)) != std::string::npos) {
+
+            source.replace(pos, keyLen, p.glyph, glyphLen);
+
+            pos += glyphLen;
+
+            replaced = true;
+
+        }
+
+    }
+
+    return replaced;
+
+}
+
+
+
+
+
+
 
 bool parseVersion(const char* version, int& major, int& minor, int& patch) {
 
@@ -614,19 +680,29 @@ void writeFuseIni(const std::string& outputPath, const char* data = nullptr) {
 
         if (data) {
 
-            // fprintf is necessary here for actual formatting - keep these
+            // key=<unsigned>: formatted with snprintf, written with fputs (no FILE printf engine)
 
-            fprintf(outFile, "cpu_speedo_0=%u\n", *reinterpret_cast<const uint32_t*>(data + FUSE_CPU_SPEEDO_0_CALIB));
+            const auto putU32 = [outFile](const char* key, uint32_t v) {
 
-            fprintf(outFile, "cpu_speedo_2=%u\n", *reinterpret_cast<const uint32_t*>(data + FUSE_CPU_SPEEDO_2_CALIB));
+                char line[40];
 
-            fprintf(outFile, "soc_speedo_0=%u\n", *reinterpret_cast<const uint32_t*>(data + FUSE_SOC_SPEEDO_0_CALIB));
+                snprintf(line, sizeof(line), "%s=%u\n", key, v);
 
-            fprintf(outFile, "cpu_iddq=%u\n", *reinterpret_cast<const uint32_t*>(data + FUSE_CPU_IDDQ_CALIB) * 4);
+                fputs(line, outFile);
 
-            fprintf(outFile, "soc_iddq=%u\n", *reinterpret_cast<const uint32_t*>(data + FUSE_SOC_IDDQ_CALIB) * 4);
+            };
 
-            fprintf(outFile, "gpu_iddq=%u\n", *reinterpret_cast<const uint32_t*>(data + FUSE_GPU_IDDQ_CALIB) * 5);
+            putU32("cpu_speedo_0", *reinterpret_cast<const uint32_t*>(data + FUSE_CPU_SPEEDO_0_CALIB));
+
+            putU32("cpu_speedo_2", *reinterpret_cast<const uint32_t*>(data + FUSE_CPU_SPEEDO_2_CALIB));
+
+            putU32("soc_speedo_0", *reinterpret_cast<const uint32_t*>(data + FUSE_SOC_SPEEDO_0_CALIB));
+
+            putU32("cpu_iddq", *reinterpret_cast<const uint32_t*>(data + FUSE_CPU_IDDQ_CALIB) * 4);
+
+            putU32("soc_iddq", *reinterpret_cast<const uint32_t*>(data + FUSE_SOC_IDDQ_CALIB) * 4);
+
+            putU32("gpu_iddq", *reinterpret_cast<const uint32_t*>(data + FUSE_GPU_IDDQ_CALIB) * 5);
 
             // Detect RAM size at write time and persist it
 
@@ -642,7 +718,9 @@ void writeFuseIni(const std::string& outputPath, const char* data = nullptr) {
 
                     ramSizeGB = "8";
 
-                fprintf(outFile, "ram_size_gb=%s\n", ramSizeGB);
+                fputs("ram_size_gb=", outFile);
+
+                fputLine(outFile, ramSizeGB);
 
             }
 
@@ -1380,7 +1458,7 @@ static std::string resolveWildcardFromKnownPath(
 
  */
 
-void powerOffAllControllers() {
+[[gnu::noinline]] void powerOffAllControllers() {
 
     Result rc;
 
@@ -1400,7 +1478,7 @@ void powerOffAllControllers() {
 
     }
 
-    BtmConnectedDeviceV13 connected_devices[8];
+    BtmDeviceCondition connected_devices[8];
 
     rc = btmGetDeviceCondition(BtmProfile_None, connected_devices, 8, &g_connected_count);
 
@@ -1464,35 +1542,41 @@ void powerOffAllControllers() {
 
  */
 
-bool copyTeslaKeyComboToRyzhand() {
+// settingsStale: false when the caller has confirmed config.ini's [ryazhahand] section is
+
+// exactly what the last parseOverlaySettings() applied and nothing was written to it since;
+
+// the closing re-parse is then skipped unless this function itself writes the Ryzhand
+
+// combo. *skippedReparse (optional) tells the caller when that happened.
+
+// knownRyzhandCombo (optional): the caller's just-read [ryazhahand] key_combo, saving
+
+// another read of config.ini. A missing file reads as "".
+
+bool copyTeslaKeyComboToRyzhand(bool settingsStale = true, bool* skippedReparse = nullptr,
+
+                                  const std::string* knownRyzhandCombo = nullptr) {
+
+    if (skippedReparse) *skippedReparse = false;
 
     // Check for Tesla key combo
 
-    bool hasTeslaKeyCombo = false;
+    const std::string teslaKeyCombo = parseValueFromIniSection(TESLA_CONFIG_INI_PATH, TESLA_STR, KEY_COMBO_STR);
 
-    std::string teslaKeyCombo;
+    const bool hasTeslaKeyCombo = !teslaKeyCombo.empty();
 
-    if (isFile(TESLA_CONFIG_INI_PATH)) {
-
-        teslaKeyCombo = parseValueFromIniSection(TESLA_CONFIG_INI_PATH, TESLA_STR, KEY_COMBO_STR);
-
-        hasTeslaKeyCombo = !teslaKeyCombo.empty();
-
-    }
+    
 
     // Check for Ryzhand key combo
 
-    bool hasRyzhandKeyCombo = false;
+    const std::string ryazhahandKeyCombo = knownRyzhandCombo ? *knownRyzhandCombo :
 
-    std::string ryazhahandKeyCombo;
+        parseValueFromIniSection(RYZHAND_CONFIG_INI_PATH, RYZHAND_PROJECT_NAME, KEY_COMBO_STR);
 
-    if (isFile(RYZHAND_CONFIG_INI_PATH)) {
+    const bool hasRyzhandKeyCombo = !ryazhahandKeyCombo.empty();
 
-        ryazhahandKeyCombo = parseValueFromIniSection(RYZHAND_CONFIG_INI_PATH, RYZHAND_PROJECT_NAME, KEY_COMBO_STR);
-
-        hasRyzhandKeyCombo = !ryazhahandKeyCombo.empty();
-
-    }
+    
 
     // Apply sync logic
 
@@ -1501,6 +1585,8 @@ bool copyTeslaKeyComboToRyzhand() {
         // Tesla has combo, Ryzhand doesn't → copy Tesla to Ryzhand
 
         setIniFileValue(RYZHAND_CONFIG_INI_PATH, RYZHAND_PROJECT_NAME, KEY_COMBO_STR, teslaKeyCombo);
+
+        settingsStale = true;   // the [ryazhahand] section just changed
 
     } else if (hasRyzhandKeyCombo && (!hasTeslaKeyCombo || teslaKeyCombo != ryazhahandKeyCombo)) {
 
@@ -1518,7 +1604,15 @@ bool copyTeslaKeyComboToRyzhand() {
 
     }
 
-    tsl::impl::parseOverlaySettings();
+    
+
+    if (settingsStale)
+
+        tsl::impl::parseOverlaySettings();
+
+    else if (skippedReparse)
+
+        *skippedReparse = true;
 
     return false;
 
@@ -1547,19 +1641,31 @@ constexpr uint32_t ULTR_SIGNATURE  = 0x52544C55; // "ULTR"
  */
 
 // libnx убрал языковые записи NACP в union lang_data; в прежних версиях они лежат
+
 // прямо в NacpStruct. Обращаемся так, чтобы собиралось на обеих: контейнер CI может
+
 // нести libnx старее установленного локально.
+
 namespace nacpcompat {
+
     struct Fallback {};
+
     struct Preferred : Fallback {};
+
     template <typename T>
+
     inline auto langArray(T& nacp, Preferred) -> decltype(nacp.lang_data.lang)& { return nacp.lang_data.lang; }
+
     template <typename T>
+
     inline auto langArray(T& nacp, Fallback) -> decltype(nacp.lang)& { return nacp.lang; }
+
 }
 
 // Первая языковая запись NACP: в ней лежит название оверлея.
+
 template <typename T>
+
 inline auto& nacpFirstLang(T& nacp) { return nacpcompat::langArray(nacp, nacpcompat::Preferred{})[0]; }
 
 std::tuple<Result, std::string, std::string, bool, bool> getOverlayInfo(const std::string& filePath) {
@@ -1784,7 +1890,11 @@ void addSelectionIsEmptyDrawer(auto& list) {
 
 }
 
-bool applyPlaceholderReplacements(std::vector<std::string>& cmd, const std::string& hexPath, const std::string& iniPath, const std::string& listString, const std::string& listPath, const std::string& jsonString, const std::string& jsonPath, const std::string& packagePath = "");
+
+
+bool applyPlaceholderReplacements(std::vector<std::string>& cmd, const std::string& hexPath, const std::string& iniPath, const std::string& listString, const std::string& listPath, const std::string& jsonString, const std::string& jsonPath, const std::string& packagePath = {});
+
+
 
 std::string getFirstSectionText(const std::vector<std::vector<std::string>>& tableData, const std::string& packagePath) {
 
@@ -1950,7 +2060,7 @@ std::string getFirstSectionText(const std::vector<std::vector<std::string>>& tab
 
     // If no section text is found, return an empty string or a default value
 
-    return "";  // Or return a default message if appropriate
+    return {};  // Or return a default message if appropriate
 
 }
 
@@ -2434,7 +2544,11 @@ void drawTable(
 
     bool useWrappedTextIndent        = false,
 
-    const std::string& packagePath          = ""
+    const std::string& packagePath          = "",
+
+    const std::string& bgColor              = DEFAULT_STR,
+
+    bool drawBorder                  = true
 
 ) {
 
@@ -2465,6 +2579,22 @@ void drawTable(
     const auto infoRaw = getRawColor(tableInfoTextColor, tsl::infoTextColor);
 
     const auto hiliteRaw = getRawColor(tableInfoTextHighlightColor, tsl::infoTextColor);
+
+
+
+    // Custom background color (;bg_color=): only the RGB channels are resolved
+
+    // here -- the alpha channel is taken live from the theme's table background
+
+    // color at draw time (in TableDrawer::draw), so opacity/fade settings and
+
+    // theme changes still apply normally.
+
+    const bool hasCustomBgColor = (bgColor != DEFAULT_STR);
+
+    const auto customBgRaw = hasCustomBgColor ? getRawColor(bgColor, tsl::Color(0,0,0,0)) : tsl::Color(0,0,0,0);
+
+    
 
     // Pre-calculate color comparison
 
@@ -2534,7 +2664,7 @@ void drawTable(
 
                 if (!ult::useSwitch2Style) renderer->drawRect(x-2 +5, y, 4, 22, renderer->aWithOpacity(tsl::headerSeparatorColor));
 
-                else renderer->drawRoundedRectSingleThreaded(x-2 +5, y, 4, 22, 2, renderer->aWithOpacity(tsl::headerSeparatorColor));
+                else renderer->drawRoundedRectSingleThreaded(x-2 +5, y, 4, 22, 1, renderer->aWithOpacity(tsl::headerSeparatorColor));
 
             }
 
@@ -2690,7 +2820,13 @@ void drawTable(
 
         endGap,
 
-        isScrollable
+        isScrollable,
+
+        drawBorder,
+
+        hasCustomBgColor,
+
+        customBgRaw
 
     ), itemHeight);
 
@@ -2732,7 +2868,11 @@ void addTable(
 
     const std::string&                     wrappingMode                = "none",
 
-    const bool&                            useWrappedTextIndent        = false
+    const bool&                            useWrappedTextIndent        = false,
+
+    const std::string&                     tableBgColor                = DEFAULT_STR,
+
+    const bool&                            tableDrawBorder             = true
 
 ) {
 
@@ -2752,7 +2892,7 @@ void addTable(
 
         isPolling, isScrollable, wrappingMode, useWrappedTextIndent,
 
-        packagePath
+        packagePath, tableBgColor, tableDrawBorder
 
     );
 
@@ -2832,41 +2972,13 @@ static u32 lastCodepoint(const std::string& s) {
 
 }
 
-void addPackageInfo(tsl::elm::List* list, auto& packageHeader, std::string type = PACKAGE_STR, std::string defaultLang = "en") {
+
+
+
+
+void addPackageInfo(tsl::elm::List* list, const PackageHeader& packageHeader, const std::string& type = PACKAGE_STR) {
 
     addHeader(list, (type == PACKAGE_STR ? PACKAGE_INFO : OVERLAY_INFO));
-
-    static constexpr size_t xOffset = 120;
-
-    static constexpr size_t fontSize = 16;
-
-    const float infoMaxWidth = static_cast<float>(tsl::cfg::FramebufferWidth - 95 - xOffset);
-
-    std::vector<std::string> sectionLines;
-
-    std::vector<std::string> infoLines;
-
-    auto addField = [&](const std::string& header, const std::string& text, const std::string& mode) {
-
-        if (text.empty()) return;
-
-        sectionLines.push_back(header);
-
-        const size_t headerLen = header.length();
-
-        const auto lines = tsl::wrapText(text, infoMaxWidth, mode, false, "", 0, fontSize);
-
-        for (size_t i = 0; i < lines.size(); i++) {
-
-            infoLines.push_back(lines[i]);
-
-            if (i + 1 < lines.size())
-
-                sectionLines.push_back(std::string(headerLen, ' '));
-
-        }
-
-    };
 
     auto getTranslated = [](const std::string& s) -> std::string {
 
@@ -2896,19 +3008,27 @@ void addPackageInfo(tsl::elm::List* list, auto& packageHeader, std::string type 
 
     }
 
-    addField(_TITLE,        packageHeader.title,                  "none");
+    
 
-    addField(_VERSION,      packageHeader.version,                "none");
+    static const std::string kNoWrap = "none";
 
-    addField(creatorHeader, packageHeader.creator,                WORD_STR);
+    const std::string about = getTranslated(packageHeader.about);
 
-    addField(_ABOUT,        getTranslated(packageHeader.about),   defaultLang == "en" ? WORD_STR : CHAR_STR);
+    const std::string credits = getTranslated(packageHeader.credits);
 
-    addField(_CREDITS,      getTranslated(packageHeader.credits), WORD_STR);
+    tsl::elm::addInfoTable(list, {
 
-    std::vector<std::vector<std::string>> dummyTableData;
+        { _TITLE,        packageHeader.title,   kNoWrap },
 
-    drawTable(list, dummyTableData, sectionLines, infoLines, xOffset, 20, 9+2, 3, DEFAULT_STR, DEFAULT_STR, DEFAULT_STR, LEFT_STR, false, false, true);
+        { _VERSION,      packageHeader.version, kNoWrap },
+
+        { creatorHeader, packageHeader.creator, WORD_STR },
+
+        { _ABOUT,        about,                 AUTO_STR },
+
+        { _CREDITS,      credits,               WORD_STR },
+
+    });
 
 }
 
@@ -3640,6 +3760,10 @@ void applyReplaceIniPlaceholder(std::string& arg, const std::string& commandName
 
  * Supports "null" key as a fallback default for failed lookups.
 
+ * Array path segments accept numeric indices or field=value matches (case-sensitive;
+
+ * first match wins), e.g. {json_file(0,assets,name=Test.nro,browser_download_url)}.
+
  *
 
  * @param arg The input string containing the placeholder.
@@ -3748,9 +3872,53 @@ std::string replaceJsonPlaceholder(const std::string& arg, const std::string& co
 
             } else if (cJSON_IsArray(value)) {
 
-                index = std::stoul(key); // Convert key to index for arrays
+                // Array path: numeric index (e.g. 12) or field=value match (e.g. name=Test.nro).
 
-                value = cJSON_GetArrayItem(value, index);
+                // Dots in match values are literal (not nested keys). First case-sensitive match wins.
+
+                const size_t eqPos = key.find('=');
+
+                if (eqPos != std::string::npos && eqPos > 0) {
+
+                    const std::string field(key, 0, eqPos);
+
+                    cJSON* found = nullptr;
+
+                    const int arraySize = cJSON_GetArraySize(value);
+
+                    for (int i = 0; i < arraySize; ++i) {
+
+                        cJSON* item = cJSON_GetArrayItem(value, i);
+
+                        if (!cJSON_IsObject(item)) {
+
+                            continue;
+
+                        }
+
+                        cJSON* fieldItem = cJSON_GetObjectItemCaseSensitive(item, field.c_str());
+
+                        if (cJSON_IsString(fieldItem) && fieldItem->valuestring &&
+
+                            key.compare(eqPos + 1, std::string::npos, fieldItem->valuestring) == 0) {
+
+                            found = item;
+
+                            break;
+
+                        }
+
+                    }
+
+                    value = found; // nullptr on no match → same fallback as a bad index
+
+                } else {
+
+                    index = std::stoul(key); // Convert key to index for arrays
+
+                    value = cJSON_GetArrayItem(value, index);
+
+                }
 
             } else {
 
@@ -3870,11 +4038,81 @@ bool replacePlaceholdersInArg(std::string& source, const std::unordered_map<std:
 
 }
 
+
+
+// Expand {file_source}, {file_name}, {folder_name}, {index} in a single argument.
+
+// Same replacement order as the original inline code in getSourceReplacement.
+
+// This overload takes values the caller has already computed, so it does no
+
+// filesystem access and is cheap enough to call once per argument.
+
+inline void expandSourcePlaceholders(std::string& arg, const std::string& entry,
+
+                                     const std::string& fileName, const std::string& folderName,
+
+                                     const std::string& indexStr) {
+
+    if (arg.find('{') == std::string::npos) return; // fast path: nothing to expand
+
+    replaceAllPlaceholders(arg, "{file_source}", entry);
+
+    replaceAllPlaceholders(arg, "{file_name}", fileName);
+
+    replaceAllPlaceholders(arg, "{folder_name}", folderName);
+
+    replaceAllPlaceholders(arg, "{index}", indexStr);
+
+}
+
+
+
+// Convenience overload: derives the values from the entry using the same rules as
+
+// getSourceReplacement ({file_name} drops the extension for files, not directories).
+
+// The isDirectory() check (an SD access) only runs when {file_name} is actually used.
+
+inline void expandSourcePlaceholders(std::string& arg, const std::string& entry, size_t entryIndex) {
+
+    if (arg.find('{') == std::string::npos) return;
+
+    std::string fileName;
+
+    // (entry is checked too: {file_source} is substituted first, as in the original order)
+
+    if (arg.find("{file_name}") != std::string::npos || entry.find("{file_name}") != std::string::npos) {
+
+        fileName = getNameFromPath(entry);
+
+        if (!isDirectory(entry)) {
+
+            dropExtension(fileName);
+
+        }
+
+    }
+
+    std::string folder = getParentDirNameFromPath(entry);
+
+    removeQuotes(folder);
+
+    expandSourcePlaceholders(arg, entry, fileName, folder, ult::to_string(entryIndex));
+
+}
+
+
+
+
+
 // Optimized getSourceReplacement function
 
 std::vector<std::vector<std::string>> getSourceReplacement(const std::vector<std::vector<std::string>>& commands,
 
-    const std::string& entry, size_t entryIndex, const std::string& packagePath = "") {
+    const std::string& entry, size_t entryIndex, const std::string& packagePath = {}) {
+
+
 
     bool inEristaSection = false;
 
@@ -3906,7 +4144,11 @@ std::vector<std::vector<std::string>> getSourceReplacement(const std::vector<std
 
     std::string replacement;
 
-    std::string path;
+
+
+    std::string path = getParentDirNameFromPath(entry);
+
+    removeQuotes(path);
 
     std::string raw;
 
@@ -4048,17 +4290,11 @@ std::vector<std::vector<std::string>> getSourceReplacement(const std::vector<std
 
                 // Resolve local source-entry placeholders first (not in any global map).
 
-                replaceAllPlaceholders(modifiedArg, "{file_source}", entry);
+                expandSourcePlaceholders(modifiedArg, entry, fileName, path, indexStr);
 
-                replaceAllPlaceholders(modifiedArg, "{file_name}", fileName);
 
-                path = getParentDirNameFromPath(entry);
 
-                removeQuotes(path);
 
-                replaceAllPlaceholders(modifiedArg, "{folder_name}", path);
-
-                replaceAllPlaceholders(modifiedArg, "{index}", indexStr);
 
                 // {list_source(...)} block — uses *_source path (index into current selection list)
 
@@ -4252,9 +4488,11 @@ std::string getCurrentTimestamp(const std::string& format) {
 
     char buffer[30];
 
-    if (!std::strftime(buffer, sizeof(buffer), modifiedFormat.c_str(), std::localtime(&seconds))) {
+    struct tm tmNow;
 
-        return "";
+    if (!ult::formatTime(buffer, sizeof(buffer), modifiedFormat.c_str(), ult::localTime(seconds, &tmNow))) {
+
+        return {};
 
     }
 
@@ -4634,6 +4872,36 @@ std::string handleLength(const std::string& placeholder) {
 
 }
 
+
+
+
+
+// The files / strings the placeholder resolvers read (applyPlaceholderReplacements' arguments).
+
+struct PlaceholderCtx {
+
+    const std::string& hexPath; const std::string& iniPath; const std::string& listString;
+
+    const std::string& listPath; const std::string& jsonString; const std::string& jsonPath;
+
+    const std::string& packagePath;
+
+};
+
+// One function-style placeholder: its opener (e.g. "{math(") and resolver. The table of these
+
+// is constant data: nothing is allocated for it, at start-up or per call.
+
+struct PlaceholderEntry {
+
+    std::string_view opener;
+
+    std::string (*resolve)(const PlaceholderCtx&, const std::string&);
+
+};
+
+
+
 // Finds the next occurrence of ANY function-style placeholder opener from `starts`,
 
 // beginning at `from`. On tie (same index), it prefers the LONGEST token.
@@ -4644,7 +4912,7 @@ static size_t findNextOpenToken(const std::string& s,
 
                                 size_t from,
 
-                                const std::vector<std::string>& starts,
+                                const PlaceholderEntry* starts, size_t startCount,
 
                                 size_t& matchedLen) {
 
@@ -4652,7 +4920,11 @@ static size_t findNextOpenToken(const std::string& s,
 
     matchedLen = 0;
 
-    for (const auto& tok : starts) {
+
+
+    for (size_t i = 0; i < startCount; ++i) {
+
+        const std::string_view tok = starts[i].opener;
 
         const size_t pos = s.find(tok, from);
 
@@ -4692,7 +4964,7 @@ static size_t findMatchingClose(const std::string& s,
 
                                 size_t startPos,
 
-                                const std::vector<std::string>& starts,
+                                const PlaceholderEntry* starts, size_t startCount,
 
                                 size_t outerOpenLen) {
 
@@ -4714,7 +4986,9 @@ static size_t findMatchingClose(const std::string& s,
 
         openLen = 0;
 
-        const size_t nextOpener = findNextOpenToken(s, scan, starts, openLen);
+        const size_t nextOpener = findNextOpenToken(s, scan, starts, startCount, openLen);
+
+
 
         // Decide which token comes first
 
@@ -4832,9 +5106,9 @@ static bool replacePlaceholdersRecursivelyImpl(
 
     std::string& arg,
 
-    const std::vector<std::pair<std::string, std::function<std::string(const std::string&)>>>& placeholders,
+    const PlaceholderEntry* placeholders, size_t placeholderCount, const PlaceholderCtx& ctx) {
 
-    const std::vector<std::string>& starts) {
+    
 
     bool anyReplacementsMade = false;
 
@@ -4852,11 +5126,11 @@ static bool replacePlaceholdersRecursivelyImpl(
 
         replacedThisPass = false;
 
-        for (size_t t = 0; t < placeholders.size(); ++t) {
 
-            const auto& opener = placeholders[t].first;
 
-            const auto& replacer = placeholders[t].second;
+        for (size_t t = 0; t < placeholderCount; ++t) {
+
+            const std::string_view opener = placeholders[t].opener;
 
             const size_t openerLen = opener.size();
 
@@ -4868,7 +5142,9 @@ static bool replacePlaceholdersRecursivelyImpl(
 
                 if (startPos == std::string::npos) break;
 
-                const size_t closePos = findMatchingClose(arg, startPos, starts, openerLen);
+
+
+                const size_t closePos = findMatchingClose(arg, startPos, placeholders, placeholderCount, openerLen);
 
                 if (closePos == std::string::npos) {
 
@@ -4894,7 +5170,9 @@ static bool replacePlaceholdersRecursivelyImpl(
 
                     if (inner.find('{') != std::string::npos) {
 
-                        innerChanged = replacePlaceholdersRecursivelyImpl(inner, placeholders, starts);
+                        innerChanged = replacePlaceholdersRecursivelyImpl(inner, placeholders, placeholderCount, ctx);
+
+                        
 
                         // If recursion made no changes and inner still has unresolved placeholders,
 
@@ -4932,7 +5210,11 @@ static bool replacePlaceholdersRecursivelyImpl(
 
                 }
 
-                replacement = replacer(resolvedPlaceholder);
+
+
+                replacement = placeholders[t].resolve(ctx, resolvedPlaceholder);
+
+
 
                 if (replacement.size() == resolvedPlaceholder.size() && replacement == resolvedPlaceholder) {
 
@@ -4966,21 +5248,13 @@ bool replacePlaceholdersRecursively(
 
     std::string& arg,
 
-    const std::vector<std::pair<std::string, std::function<std::string(const std::string&)>>>& placeholders) {
+    const PlaceholderEntry* placeholders, size_t placeholderCount, const PlaceholderCtx& ctx) {
+
+    
 
     if (arg.find('{') == std::string::npos) return false;
 
-    std::vector<std::string> starts;
-
-    starts.reserve(placeholders.size());
-
-    for (const auto& pr : placeholders) {
-
-        starts.push_back(pr.first);
-
-    }
-
-    return replacePlaceholdersRecursivelyImpl(arg, placeholders, starts);
+    return replacePlaceholdersRecursivelyImpl(arg, placeholders, placeholderCount, ctx);
 
 }
 
@@ -4988,123 +5262,175 @@ std::unordered_map<std::string, std::string> generalPlaceholders;
 
 void updateGeneralPlaceholders() {
 
-    generalPlaceholders = {
+    // {ovl_language}: the currently selected overlay language code
 
-        {"{ram_vendor}", memoryVendor},
+    // ("en", "es", "ja", "zh-cn", ...).  Read fresh from config.ini on every
 
-        {"{ram_model}", memoryModel},
+    // update so a language change is reflected the next time placeholders are
 
-        {"{ram_size_gb}", is8GBEnabled ? "8" : "4"},
+    // resolved.
 
-        {"{ams_version}", amsVersion},
+    std::string ovlLanguage = parseValueFromIniSection(
 
-        {"{hos_version}", hosVersion},
+        RYZHAND_CONFIG_INI_PATH, RYZHAND_PROJECT_NAME, DEFAULT_LANG_STR);
 
-        // Версии CFW-стека + alias {ultrahand_version} для совместимости с upstream-пакетами.
+    if (ovlLanguage.empty()) ovlLanguage = "en";
 
-        {"{hekate_version}", hekateVersion},
 
-        {"{ovlloader_version}", ovlloaderVersion},
 
-        {"{ryazhahand_version}", APP_VERSION},
+    // Keys and their current values, in matching order
 
-        {"{ultrahand_version}", APP_VERSION},
+    static constexpr const char* keys[] = {
 
-        {"{package_version}", packageRootLayerVersion},
+        "{ovl_language}",
 
-        {"{cpu_speedo}", ult::to_string(cpuSpeedo0)},
+        "{ram_vendor}",
 
-        {"{cpu_iddq}", ult::to_string(cpuIDDQ)},
+        "{ram_model}",
 
-        {"{gpu_speedo}", ult::to_string(cpuSpeedo2)},
+        "{ram_size_gb}",
 
-        {"{gpu_iddq}", ult::to_string(gpuIDDQ)},
+        "{ams_version}",
 
-        {"{soc_speedo}", ult::to_string(socSpeedo0)},
+        "{hos_version}",
 
-        {"{soc_iddq}", ult::to_string(socIDDQ)},
+        "{hekate_version}",
 
-        {"{title_id}", getTitleIdAsString()},
+        "{ovlloader_version}",
 
-        {"{build_id}", getBuildIdAsString()},
+        "{ryazhahand_version}",   // Ryzhand; {ultrahand_version} следом — то же, для пакетов Ultrahand
 
-        {"{local_ip}", getLocalIpAddress()},
+        "{ultrahand_version}",
 
-        {"{volume}", getMasterVolumeLevel()},
+        "{package_version}",
 
-        {"{backlight}", getBacklightLevel()}
+        "{cpu_speedo}",
+
+        "{cpu_iddq}",
+
+        "{gpu_speedo}",
+
+        "{gpu_iddq}",
+
+        "{soc_speedo}",
+
+        "{soc_iddq}",
+
+        "{title_id}",
+
+        "{build_id}",
+
+        "{local_ip}",
+
+        "{volume}",
+
+        "{backlight}"
 
     };
+
+    std::string values[] = {
+
+        std::move(ovlLanguage),
+
+        memoryVendor,
+
+        memoryModel,
+
+        is8GBEnabled ? "8" : "4",
+
+        amsVersion,
+
+        hosVersion,
+
+        hekateVersion,
+
+        ovlloaderVersion,
+
+        APP_VERSION,
+
+        APP_VERSION,
+
+        packageRootLayerVersion,
+
+        ult::to_string(cpuSpeedo0),
+
+        ult::to_string(cpuIDDQ),
+
+        ult::to_string(cpuSpeedo2),
+
+        ult::to_string(gpuIDDQ),
+
+        ult::to_string(socSpeedo0),
+
+        ult::to_string(socIDDQ),
+
+        getTitleIdAsString(),
+
+        getBuildIdAsString(),
+
+        getLocalIpAddress(),
+
+        getMasterVolumeLevel(),
+
+        getBacklightLevel()
+
+    };
+
+    static_assert(sizeof(values) / sizeof(values[0]) == sizeof(keys) / sizeof(keys[0]));
+
+
+
+    generalPlaceholders.clear();
+
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i)
+
+        generalPlaceholders.emplace(keys[i], std::move(values[i]));
 
 }
 
-// Extracts the argument string from inside a "name(...)" placeholder token.
 
-// Returns true and sets `out` on success; returns false and sets `out` to
 
-// NULL_STR when either paren is absent.  Used by the lambdas below to
+// CRC32 (ISO 3309 / ITU-T V.42) of a file as 8 uppercase hex digits, or NULL_STR if it
 
-// eliminate the repeated find/bounds-check/substr boilerplate.
-
-// CRC32 (ISO 3309 / ITU-T V.42) — table-driven Sarwate, no extra libs needed.
-
-// The 256-entry table is evaluated at compile time; the loop is branchless.
+// can't be opened. Uses zlib's crc32(), which is already linked for unzip and PNG.
 
 static std::string crc32File(const std::string& path) {
-
-    struct Table {
-
-        uint32_t v[256];
-
-        constexpr Table() : v{} {
-
-            for (uint32_t i = 0; i < 256; ++i) {
-
-                uint32_t c = i;
-
-                for (int k = 0; k < 8; ++k)
-
-                    c = (c >> 1) ^ (0xEDB88320u & -(c & 1u));
-
-                v[i] = c;
-
-            }
-
-        }
-
-    };
-
-    static constexpr Table T{};
 
     FILE* f = fopen(path.c_str(), "rb");
 
     if (!f) return NULL_STR;
 
-    uint32_t crc = 0xFFFFFFFFu;
+
+
+    uLong crc = crc32(0L, Z_NULL, 0);
 
     uint8_t buf[4096];
 
     size_t n;
 
-    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
 
-        for (size_t i = 0; i < n; ++i)
-
-            crc = (crc >> 8) ^ T.v[(crc ^ buf[i]) & 0xFFu];
-
-    }
+        crc = crc32(crc, buf, static_cast<uInt>(n));
 
     fclose(f);
 
-    crc ^= 0xFFFFFFFFu;
+
 
     char hex[9];
 
-    snprintf(hex, sizeof(hex), "%08X", crc);
+    snprintf(hex, sizeof(hex), "%08X", static_cast<unsigned>(crc));
 
     return std::string(hex);
 
 }
+
+
+
+// Extracts the argument string from inside a "name(...)" placeholder token.
+
+// Returns true and sets `out` on success; returns false and sets `out` to
+
+// NULL_STR when either paren is absent. Shared by the resolvers below.
 
 static bool getPlaceholderContent(const std::string& placeholder, std::string& out) {
 
@@ -5122,11 +5448,39 @@ static bool getPlaceholderContent(const std::string& placeholder, std::string& o
 
 }
 
-bool applyPlaceholderReplacements(std::vector<std::string>& cmd, const std::string& hexPath,
 
-                                 const std::string& iniPath, const std::string& listString,
 
-                                 const std::string& listPath, const std::string& jsonString,
+// True if arg may hold a general placeholder: a "{name}" with no '(' inside, as every key
+
+// in updateGeneralPlaceholders() is. Arguments without one skip the refresh.
+
+static bool mayHaveGeneralPlaceholder(const std::string& arg) {
+
+    for (size_t open = arg.find('{'); open != std::string::npos; open = arg.find('{', open + 1)) {
+
+        const size_t end = arg.find_first_of("({}", open + 1);
+
+        if (end == std::string::npos)
+
+            return false;
+
+        if (arg[end] == '}' && end > open + 1)
+
+            return true;
+
+    }
+
+    return false;
+
+}
+
+
+
+bool applyPlaceholderReplacements(std::vector<std::string>& cmd, const std::string& hexPath, 
+
+                                 const std::string& iniPath, const std::string& listString, 
+
+                                 const std::string& listPath, const std::string& jsonString, 
 
                                  const std::string& jsonPath, const std::string& packagePath) {
 
@@ -5500,35 +5854,37 @@ bool applyPlaceholderReplacements(std::vector<std::string>& cmd, const std::stri
 
     static const auto relLe = [](int c) { return c <= 0; };
 
-    std::vector<std::pair<std::string, std::function<std::string(const std::string&)>>> placeholders = {
 
-        {"{hex_file(", [&](const std::string& placeholder) {
 
-            // PR #13e02a6: bail if the file doesn't exist so the placeholder
+    // Opener -> resolver, in match order. A constant table of plain functions, so nothing is
 
-            // resolves to NULL_STR instead of silently returning a bogus value.
+    // built per call; the paths come in through PlaceholderCtx.
 
-            if (hexPath.empty() || !isFileOrDirectory(hexPath)) return NULL_STR;
+    static constexpr PlaceholderEntry placeholders[] = {
 
-            std::string result = replaceHexPlaceholder(placeholder, hexPath);
+        {"{hex_file(", [](const PlaceholderCtx& c, const std::string& placeholder) -> std::string { 
+
+            if (c.hexPath.empty() || !isFileOrDirectory(c.hexPath)) return NULL_STR;
+
+            std::string result = replaceHexPlaceholder(placeholder, c.hexPath);
 
             return returnOrNull(result);
 
         }},
 
-        {"{ini_file(", [&](const std::string& placeholder) {
+        {"{ini_file(", [](const PlaceholderCtx& c, const std::string& placeholder) -> std::string { 
 
-            if (iniPath.empty() || !isFileOrDirectory(iniPath)) return NULL_STR;
+            if (c.iniPath.empty() || !isFileOrDirectory(c.iniPath)) return NULL_STR;
 
             std::string result = placeholder;
 
-            applyReplaceIniPlaceholder(result, INI_FILE_STR, iniPath);
+            applyReplaceIniPlaceholder(result, INI_FILE_STR, c.iniPath); 
 
             return result;
 
         }},
 
-        {"{list(", [&](const std::string& placeholder) {
+        {"{list(", [](const PlaceholderCtx& c, const std::string& placeholder) -> std::string {
 
             std::string indexStr;
 
@@ -5536,7 +5892,7 @@ bool applyPlaceholderReplacements(std::vector<std::string>& cmd, const std::stri
 
                 return NULL_STR;
 
-            const auto& items = stringToList(listString);
+            const auto& items = stringToList(c.listString);
 
             const size_t idx = ult::stoi(indexStr);
 
@@ -5546,7 +5902,7 @@ bool applyPlaceholderReplacements(std::vector<std::string>& cmd, const std::stri
 
         }},
 
-        {"{list_file(", [&](const std::string& placeholder) {
+        {"{list_file(", [](const PlaceholderCtx& c, const std::string& placeholder) -> std::string {
 
             std::string indexStr;
 
@@ -5554,27 +5910,27 @@ bool applyPlaceholderReplacements(std::vector<std::string>& cmd, const std::stri
 
                 return NULL_STR;
 
-            if (listPath.empty() || !isFileOrDirectory(listPath)) return NULL_STR;
+            if (c.listPath.empty() || !isFileOrDirectory(c.listPath)) return NULL_STR;
 
-            return returnOrNull(getEntryFromListFile(listPath, ult::stoi(indexStr)));
-
-        }},
-
-        {"{json(", [&](const std::string& placeholder) {
-
-            return replaceJsonPlaceholder(placeholder, JSON_STR, jsonString);
+            return returnOrNull(getEntryFromListFile(c.listPath, ult::stoi(indexStr)));
 
         }},
 
-        {"{json_file(", [&](const std::string& placeholder) {
+        {"{json(", [](const PlaceholderCtx& c, const std::string& placeholder) -> std::string { 
 
-            if (jsonPath.empty() || !isFileOrDirectory(jsonPath)) return NULL_STR;
-
-            return replaceJsonPlaceholder(placeholder, JSON_FILE_STR, jsonPath);
+            return replaceJsonPlaceholder(placeholder, JSON_STR, c.jsonString);
 
         }},
 
-        {"{timestamp(", [&](const std::string& placeholder) {
+        {"{json_file(", [](const PlaceholderCtx& c, const std::string& placeholder) -> std::string { 
+
+            if (c.jsonPath.empty() || !isFileOrDirectory(c.jsonPath)) return NULL_STR;
+
+            return replaceJsonPlaceholder(placeholder, JSON_FILE_STR, c.jsonPath);
+
+        }},
+
+        {"{timestamp(", [](const PlaceholderCtx& c, const std::string& placeholder) -> std::string {
 
             std::string format;
 
@@ -5588,7 +5944,7 @@ bool applyPlaceholderReplacements(std::vector<std::string>& cmd, const std::stri
 
         }},
 
-        {"{decimal_to_hex(", [&](const std::string& placeholder) {
+        {"{decimal_to_hex(", [](const PlaceholderCtx& c, const std::string& placeholder) -> std::string {
 
             std::string params;
 
@@ -5628,7 +5984,7 @@ bool applyPlaceholderReplacements(std::vector<std::string>& cmd, const std::stri
 
         }},
 
-        {"{ascii_to_hex(", [&](const std::string& placeholder) {
+        {"{ascii_to_hex(", [](const PlaceholderCtx& c, const std::string& placeholder) -> std::string {
 
             std::string inner;
 
@@ -5638,7 +5994,7 @@ bool applyPlaceholderReplacements(std::vector<std::string>& cmd, const std::stri
 
         }},
 
-        {"{hex_to_rhex(", [&](const std::string& placeholder) {
+        {"{hex_to_rhex(", [](const PlaceholderCtx& c, const std::string& placeholder) -> std::string {
 
             std::string inner;
 
@@ -5648,7 +6004,7 @@ bool applyPlaceholderReplacements(std::vector<std::string>& cmd, const std::stri
 
         }},
 
-        {"{hex_to_decimal(", [&](const std::string& placeholder) {
+        {"{hex_to_decimal(", [](const PlaceholderCtx& c, const std::string& placeholder) -> std::string {
 
             std::string inner;
 
@@ -5658,7 +6014,7 @@ bool applyPlaceholderReplacements(std::vector<std::string>& cmd, const std::stri
 
         }},
 
-        {"{base64_decode(", [&](const std::string& placeholder) {
+        {"{base64_decode(", [](const PlaceholderCtx& c, const std::string& placeholder) -> std::string {
 
             std::string inner;
 
@@ -5668,7 +6024,7 @@ bool applyPlaceholderReplacements(std::vector<std::string>& cmd, const std::stri
 
         }},
 
-        {"{random(", [&](const std::string& placeholder) {
+        {"{random(", [](const PlaceholderCtx& c, const std::string& placeholder) -> std::string {
 
             std::srand(std::time(0));
 
@@ -5694,7 +6050,7 @@ bool applyPlaceholderReplacements(std::vector<std::string>& cmd, const std::stri
 
         }},
 
-        {"{slice(", [&](const std::string& placeholder) {
+        {"{slice(", [](const PlaceholderCtx& c, const std::string& placeholder) -> std::string {
 
             const size_t startPos = placeholder.find('(');
 
@@ -5760,7 +6116,7 @@ bool applyPlaceholderReplacements(std::vector<std::string>& cmd, const std::stri
 
         }},
 
-        {"{split(", [&](const std::string& placeholder) {
+        {"{split(", [](const PlaceholderCtx& c, const std::string& placeholder) -> std::string {
 
             const size_t openParen = placeholder.find('(');
 
@@ -5820,11 +6176,11 @@ bool applyPlaceholderReplacements(std::vector<std::string>& cmd, const std::stri
 
         }},
 
-        {"{math(", [&](const std::string& placeholder) { return handleMath(placeholder); }},
+        {"{math(", [](const PlaceholderCtx& c, const std::string& placeholder) -> std::string { return handleMath(placeholder); }},
 
-        {"{length(", [&](const std::string& placeholder) { return handleLength(placeholder); }},
+        {"{length(", [](const PlaceholderCtx& c, const std::string& placeholder) -> std::string { return handleLength(placeholder); }},
 
-        {"{ovl_version(", [&](const std::string& placeholder) {
+        {"{ovl_version(", [](const PlaceholderCtx& c, const std::string& placeholder) -> std::string {
 
             std::string ovlPath;
 
@@ -5836,7 +6192,7 @@ bool applyPlaceholderReplacements(std::vector<std::string>& cmd, const std::stri
 
             if (ovlPath.empty()) return NULL_STR;
 
-            preprocessPath(ovlPath, packagePath);
+            preprocessPath(ovlPath, c.packagePath);
 
             const auto& [result, _ovlName, version, _lib, _ams] = getOverlayInfo(ovlPath);
 
@@ -5844,7 +6200,7 @@ bool applyPlaceholderReplacements(std::vector<std::string>& cmd, const std::stri
 
         }},
 
-        {"{crc32(", [&](const std::string& placeholder) {
+        {"{crc32(", [](const PlaceholderCtx& c, const std::string& placeholder) -> std::string {
 
             std::string filePath;
 
@@ -5856,7 +6212,7 @@ bool applyPlaceholderReplacements(std::vector<std::string>& cmd, const std::stri
 
             if (filePath.empty()) return NULL_STR;
 
-            preprocessPath(filePath, packagePath);
+            preprocessPath(filePath, c.packagePath);
 
             return crc32File(filePath);
 
@@ -5914,49 +6270,77 @@ bool applyPlaceholderReplacements(std::vector<std::string>& cmd, const std::stri
 
         //   '-' suffix = pre-release (lower), '+' suffix = build metadata (higher).
 
-        {"{if_null(",       [](const std::string& ph) { return ifNull(ph, true);  }},
+        {"{if_null(",       [](const PlaceholderCtx&, const std::string& ph) -> std::string { return ifNull(ph, true);  }},
 
-        {"{if_!null(",      [](const std::string& ph) { return ifNull(ph, false); }},
+        {"{if_!null(",      [](const PlaceholderCtx&, const std::string& ph) -> std::string { return ifNull(ph, false); }},
 
-        {"{if_==(",         [](const std::string& ph) { return ifEqual(ph, true);  }},
+        {"{if_==(",         [](const PlaceholderCtx&, const std::string& ph) -> std::string { return ifEqual(ph, true);  }},
 
-        {"{if_!=(",         [](const std::string& ph) { return ifEqual(ph, false); }},
+        {"{if_!=(",         [](const PlaceholderCtx&, const std::string& ph) -> std::string { return ifEqual(ph, false); }},
 
-        {"{if_>(",          [](const std::string& ph) { return ifCompare(ph, compareAlnum,    relGt); }},
+        {"{if_>(",          [](const PlaceholderCtx&, const std::string& ph) -> std::string { return ifCompare(ph, compareAlnum,    relGt); }},
 
-        {"{if_<(",          [](const std::string& ph) { return ifCompare(ph, compareAlnum,    relLt); }},
+        {"{if_<(",          [](const PlaceholderCtx&, const std::string& ph) -> std::string { return ifCompare(ph, compareAlnum,    relLt); }},
 
-        {"{if_>=(",         [](const std::string& ph) { return ifCompare(ph, compareAlnum,    relGe); }},
+        {"{if_>=(",         [](const PlaceholderCtx&, const std::string& ph) -> std::string { return ifCompare(ph, compareAlnum,    relGe); }},
 
-        {"{if_<=(",         [](const std::string& ph) { return ifCompare(ph, compareAlnum,    relLe); }},
+        {"{if_<=(",         [](const PlaceholderCtx&, const std::string& ph) -> std::string { return ifCompare(ph, compareAlnum,    relLe); }},
 
-        {"{if_version_>(",  [](const std::string& ph) { return ifCompare(ph, compareVersions, relGt); }},
+        {"{if_version_>(",  [](const PlaceholderCtx&, const std::string& ph) -> std::string { return ifCompare(ph, compareVersions, relGt); }},
 
-        {"{if_version_<(",  [](const std::string& ph) { return ifCompare(ph, compareVersions, relLt); }},
+        {"{if_version_<(",  [](const PlaceholderCtx&, const std::string& ph) -> std::string { return ifCompare(ph, compareVersions, relLt); }},
 
-        {"{if_version_>=(", [](const std::string& ph) { return ifCompare(ph, compareVersions, relGe); }},
+        {"{if_version_>=(", [](const PlaceholderCtx&, const std::string& ph) -> std::string { return ifCompare(ph, compareVersions, relGe); }},
 
-        {"{if_version_<=(", [](const std::string& ph) { return ifCompare(ph, compareVersions, relLe); }},
+        {"{if_version_<=(", [](const PlaceholderCtx&, const std::string& ph) -> std::string { return ifCompare(ph, compareVersions, relLe); }},
 
     };
 
-    updateGeneralPlaceholders();
+    static constexpr size_t placeholderCount = sizeof(placeholders) / sizeof(placeholders[0]);
+
+    const PlaceholderCtx ctx{ hexPath, iniPath, listString, listPath, jsonString, jsonPath, packagePath };
+
+
+
+    bool generalUpdated = false;
+
+
 
     // Iterate through each command and replace placeholders
 
     for (auto& arg : cmd) {
 
-        // Replace general placeholders
+        // Every placeholder below starts with '{'
 
-        if (replacePlaceholdersInArg(arg, generalPlaceholders)) {
+        if (arg.find('{') == std::string::npos)
 
-            replacementsMade = true;
+            continue;
+
+
+
+        // Replace general placeholders (refreshed once per command, on first use)
+
+        if (mayHaveGeneralPlaceholder(arg)) {
+
+            if (!generalUpdated) {
+
+                updateGeneralPlaceholders();
+
+                generalUpdated = true;
+
+            }
+
+            if (replacePlaceholdersInArg(arg, generalPlaceholders))
+
+                replacementsMade = true;
 
         }
 
-        // Replace button/arrow placeholders from the global map
 
-        if (replacePlaceholdersInArg(arg, symbolPlaceholders)) {
+
+        // Replace button/arrow placeholders
+
+        if (replaceSymbolPlaceholders(arg)) {
 
             replacementsMade = true;
 
@@ -5964,11 +6348,15 @@ bool applyPlaceholderReplacements(std::vector<std::string>& cmd, const std::stri
 
         // Normalize {timestamp} → {timestamp()} so the recursive handler picks it up
 
-        replaceAllPlaceholders(arg, "{timestamp}", "{timestamp()}");
+        for (size_t pos; (pos = arg.find("{timestamp}")) != std::string::npos; )
+
+            arg.insert(pos + 10, "()");
+
+
 
         // Resolve nested placeholders - only if all internals resolve
 
-        if (replacePlaceholdersRecursively(arg, placeholders)) {
+        if (replacePlaceholdersRecursively(arg, placeholders, placeholderCount, ctx)) {
 
             replacementsMade = true;
 
@@ -5984,11 +6372,29 @@ bool applyPlaceholderReplacements(std::vector<std::string>& cmd, const std::stri
 
 void processCommand(const std::vector<std::string>& cmd, const std::string& packagePath, const std::string& selectedCommand);
 
+
+
+// Closes the overlay and launches Ryzhand (ovlmenu.ovl) again
+
+[[gnu::noinline]] static void relaunchRyzhand() {
+
+    exitingRyzhand.store(true, std::memory_order_release);
+
+    ult::launchingOverlay.store(true, std::memory_order_release);
+
+    tsl::setNextOverlay(OVERLAY_PATH+"ovlmenu.ovl");
+
+    tsl::Overlay::get()->close(true);
+
+}
+
 inline bool txtLineExists(const std::string& filePath, const std::string& line);
 
 inline bool hexValMatches(const std::string& filePath, uint32_t offset, std::string expectedHex);
 
-inline bool moduleExists(u64 programId);
+inline bool hexValMatchesCustom(const std::string& filePath, const std::string& customAsciiPattern, const std::string& offsetStr, std::string expectedHex);
+
+[[gnu::noinline]] bool moduleExists(u64 programId);
 
 inline bool moduleIsActive(u64 programId);
 
@@ -6018,11 +6424,13 @@ inline bool moduleIsActive(u64 programId);
 
  */
 
-bool applyPlaceholderReplacementsToCommands(std::vector<std::vector<std::string>>& commands,
+bool applyPlaceholderReplacementsToCommands(std::vector<std::vector<std::string>>& commands, 
 
-                                           const std::string& packagePath = "",
+                                           const std::string& packagePath = {}, 
 
-                                           const std::string& selectedCommand = "") {
+                                           const std::string& selectedCommand = {}) {
+
+    
 
     std::string listString, listPath, jsonString, jsonPath, hexPath, iniPath;
 
@@ -6260,11 +6668,107 @@ bool applyPlaceholderReplacementsToCommands(std::vector<std::vector<std::string>
 
  */
 
-bool interpretAndExecuteCommands(std::vector<std::vector<std::string>>&& commands,
+// Bumped whenever files under the menus may have changed: when commands start and when
 
-                                const std::string& packagePath = "",
+// they end (any thread), and when the overlay is hidden. The Overlays / Packages
 
-                                const std::string& selectedCommand = "") {
+// pages keep per-file info (see ListInfoCache in main.cpp) only within one epoch.
+
+inline std::atomic<u32> fileInfoEpoch{0};
+
+// The same for the overlays folder alone: bumped when the overlay is hidden, and when a
+
+// command names a path in, or above, sdmc:/switch/.overlays/ (see noteOverlayFolderCommand).
+
+// The Overlays page keeps what it read from each .ovl while this is unchanged, so running
+
+// a package's commands doesn't force every overlay to be read again.
+
+inline std::atomic<u32> overlayFilesEpoch{0};
+
+
+
+// Called for every command about to run. Any argument that is an absolute path inside the
+
+// overlays folder, or a folder above it (unzip to sdmc:/, a move of sdmc:/switch/, ...), may
+
+// add, replace or remove an .ovl: count it, whatever the command is (a needless bump only
+
+// costs one fresh look-up of the list).
+
+inline void noteOverlayFolderCommand(const std::vector<std::string>& cmd) {
+
+    static constexpr const char kDir[] = "/switch/.overlays";      // without "sdmc:", lower case
+
+    static constexpr size_t kDirLen = sizeof(kDir) - 1;
+
+    for (size_t i = 1; i < cmd.size(); ++i) {
+
+        const std::string& arg = cmd[i];
+
+        size_t b = 0, e = arg.size();
+
+        while (b < e && (arg[b] == '"' || arg[b] == '\'' || arg[b] == ' ')) ++b;
+
+        if (e - b >= 5 && strncasecmp(arg.c_str() + b, "sdmc:", 5) == 0) b += 5;
+
+        if (b >= e || arg[b] != '/') continue;                      // not an absolute path
+
+        // the fixed part of the path: up to a wildcard / unresolved placeholder / quote
+
+        size_t n = 0;
+
+        while (b + n < e && arg[b + n] != '*' && arg[b + n] != '?' && arg[b + n] != '{' &&
+
+               arg[b + n] != '"' && arg[b + n] != '\'') ++n;
+
+        while (n > 1 && arg[b + n - 1] == '/') --n;
+
+        if (n == 1) n = 0;                                          // "/" alone: the root
+
+        const size_t common = n < kDirLen ? n : kDirLen;
+
+        if (strncasecmp(arg.c_str() + b, kDir, common) != 0) continue;
+
+        // inside the folder (or the folder itself), or one of its parents
+
+        const bool inside = n >= kDirLen && (n == kDirLen || arg[b + kDirLen] == '/');
+
+        const bool above  = n < kDirLen && (n == 0 || kDir[n] == '/');
+
+        if (inside || above) {
+
+            overlayFilesEpoch.fetch_add(1, std::memory_order_acq_rel);
+
+            return;
+
+        }
+
+    }
+
+}
+
+
+
+bool interpretAndExecuteCommands(std::vector<std::vector<std::string>>&& commands, 
+
+                                const std::string& packagePath = {}, 
+
+                                const std::string& selectedCommand = {}) {
+
+    struct FileInfoEpochBump {
+
+        FileInfoEpochBump()  { fileInfoEpoch.fetch_add(1, std::memory_order_acq_rel); }
+
+        ~FileInfoEpochBump() { fileInfoEpoch.fetch_add(1, std::memory_order_acq_rel);
+
+                               // commands may have replaced config.ini (copy, unzip...): live settings re-read
+
+                               ult::iniWriteEpoch.fetch_add(1, std::memory_order_acq_rel); }
+
+    } fileInfoEpochBump;
+
+    
 
     #if USING_LOGGING_DIRECTIVE
 
@@ -6704,13 +7208,43 @@ void parseCommandArguments(const std::vector<std::string>& cmd, const std::strin
 
 }
 
+
+
+
+
+// A command's path argument, resolved for the package
+
+[[gnu::noinline]] static std::string getCmdPath(const std::vector<std::string>& cmd, size_t index, const std::string& packagePath) {
+
+    std::string path = cmd[index];
+
+    preprocessPath(path, packagePath);
+
+    return path;
+
+}
+
+
+
+// A command's argument without its quotes
+
+inline std::string getUnquoted(const std::vector<std::string>& cmd, size_t index) {
+
+    std::string value = cmd[index];
+
+    removeQuotes(value);
+
+    return value;
+
+}
+
+
+
 void handleMakeDirCommand(const std::vector<std::string>& cmd, const std::string& packagePath) {
 
     if (cmd.size() >= 2) {
 
-        std::string sourcePath = cmd[1];
-
-        preprocessPath(sourcePath, packagePath);
+        std::string sourcePath = getCmdPath(cmd, 1, packagePath);
 
         createDirectory(sourcePath);
 
@@ -6758,6 +7292,20 @@ static inline void stageProtectedFromDir(const std::string& destPath) {
 
 }
 
+
+
+// The filter list's paths as a set, or none when no filter list was given
+
+[[gnu::noinline]] static std::unique_ptr<std::unordered_set<std::string>> loadFilterSet(const std::string& filterListPath, const std::string& packagePath) {
+
+    if (filterListPath.empty()) return nullptr;
+
+    return std::make_unique<std::unordered_set<std::string>>(readSetFromFile(filterListPath, packagePath));
+
+}
+
+
+
 void handleCopyCommand(const std::vector<std::string>& cmd, const std::string& packagePath) {
 
     // Declare only the strings we always need
@@ -6776,13 +7324,9 @@ void handleCopyCommand(const std::vector<std::string>& cmd, const std::string& p
 
         // Only create filterSet if filter file exists
 
-        std::unique_ptr<std::unordered_set<std::string>> filterSet;
+        auto filterSet = loadFilterSet(filterListPath, packagePath);
 
-        if (!filterListPath.empty()) {
-
-            filterSet = std::make_unique<std::unordered_set<std::string>>(readSetFromFile(filterListPath, packagePath));
-
-        }
+        
 
         const size_t listSize = std::min(sourceFilesList.size(), destinationFilesList.size());
 
@@ -6838,35 +7382,35 @@ void handleCopyCommand(const std::vector<std::string>& cmd, const std::string& p
 
         }
 
-        if (!isFileOrDirectory(sourcePath)) {
-
-            #if USING_LOGGING_DIRECTIVE
-
-            if (!disableLogging)
-
-                logMessage("Source file or directory doesn't exist: " + sourcePath);
-
-            #endif
-
-            return;
-
-        }
+        
 
         if (sourcePath.find('*') != std::string::npos) {
 
-            std::unique_ptr<std::unordered_set<std::string>> filterSet;
-
-            if (!filterListPath.empty()) {
-
-                filterSet = std::make_unique<std::unordered_set<std::string>>(readSetFromFile(filterListPath, packagePath));
-
-            }
+            auto filterSet = loadFilterSet(filterListPath, packagePath);
 
             copyFileOrDirectoryByPattern(sourcePath, destinationPath, logSource, logDestination, filterSet.get());
 
             stageProtectedFromDir(destinationPath);
 
         } else {
+
+            // Checked here, not before the wildcard branch: a path with '*' in it never exists
+
+            // as written, so checking it first skipped every wildcard copy.
+
+            if (!isFileOrDirectory(sourcePath)) {
+
+                #if USING_LOGGING_DIRECTIVE
+
+                if (!disableLogging)
+
+                    logMessage("Source file or directory doesn't exist: " + sourcePath);
+
+                #endif
+
+                return;
+
+            }
 
             redirectIfProtected(destinationPath);
 
@@ -6898,13 +7442,9 @@ void handleDeleteCommand(const std::vector<std::string>& cmd, const std::string&
 
         // Only create filterSet if filter file exists
 
-        std::unique_ptr<std::unordered_set<std::string>> filterSet;
+        auto filterSet = loadFilterSet(filterListPath, packagePath);
 
-        if (!filterListPath.empty()) {
-
-            filterSet = std::make_unique<std::unordered_set<std::string>>(readSetFromFile(filterListPath, packagePath));
-
-        }
+        
 
         for (size_t i = 0; i < sourceFilesList.size(); ++i) {
 
@@ -6966,13 +7506,7 @@ void handleDeleteCommand(const std::vector<std::string>& cmd, const std::string&
 
             // Load filterSet for single path operations
 
-            std::unique_ptr<std::unordered_set<std::string>> filterSet;
-
-            if (!filterListPath.empty()) {
-
-                filterSet = std::make_unique<std::unordered_set<std::string>>(readSetFromFile(filterListPath, packagePath));
-
-            }
+            auto filterSet = loadFilterSet(filterListPath, packagePath);
 
             deleteFileOrDirectoryByPattern(sourcePath, logSource, filterSet.get());
 
@@ -7006,9 +7540,9 @@ void handleMirrorCommand(const std::vector<std::string>& cmd, const std::string&
 
     // Extract and preprocess source path
 
-    std::string sourcePath = cmd[1];
+    std::string sourcePath = getCmdPath(cmd, 1, packagePath);
 
-    preprocessPath(sourcePath, packagePath);
+    
 
     // Extract destination path or use default
 
@@ -7078,21 +7612,13 @@ void handleMoveCommand(const std::vector<std::string>& cmd, const std::string& p
 
         // Load filter sets (these are typically small)
 
-        std::unique_ptr<std::unordered_set<std::string>> copyFilterSet;
+        auto copyFilterSet = loadFilterSet(copyFilterListPath, packagePath);
 
-        if (!copyFilterListPath.empty()) {
+        
 
-            copyFilterSet = std::make_unique<std::unordered_set<std::string>>(readSetFromFile(copyFilterListPath, packagePath));
+        auto filterSet = loadFilterSet(filterListPath, packagePath);
 
-        }
 
-        std::unique_ptr<std::unordered_set<std::string>> filterSet;
-
-        if (!filterListPath.empty()) {
-
-            filterSet = std::make_unique<std::unordered_set<std::string>>(readSetFromFile(filterListPath, packagePath));
-
-        }
 
         // Stream process both files line by line
 
@@ -7276,13 +7802,7 @@ void handleMoveCommand(const std::vector<std::string>& cmd, const std::string& p
 
         if (sourcePath.find('*') != std::string::npos) {
 
-            std::unique_ptr<std::unordered_set<std::string>> filterSet;
-
-            if (!filterListPath.empty()) {
-
-                filterSet = std::make_unique<std::unordered_set<std::string>>(readSetFromFile(filterListPath, packagePath));
-
-            }
+            auto filterSet = loadFilterSet(filterListPath, packagePath);
 
             moveFilesOrDirectoriesByPattern(sourcePath, destinationPath, logSource, logDestination, filterSet.get());
 
@@ -7312,13 +7832,13 @@ void handleIniCommands(const std::vector<std::string>& cmd, const std::string& p
 
         return;
 
-    std::string sourcePath = cmd[1];
+    
 
-    preprocessPath(sourcePath, packagePath);
+    std::string sourcePath = getCmdPath(cmd, 1, packagePath);
 
-    std::string desiredSection = cmd[2];
+    std::string desiredSection = getUnquoted(cmd, 2);
 
-    removeQuotes(desiredSection);
+    
 
     if (command == "add-ini-section") {
 
@@ -7326,9 +7846,7 @@ void handleIniCommands(const std::vector<std::string>& cmd, const std::string& p
 
     } else if (command == "rename-ini-section" && cmdSize >= 4) {
 
-        std::string desiredNewSection = cmd[3];
-
-        removeQuotes(desiredNewSection);
+        std::string desiredNewSection = getUnquoted(cmd, 3);
 
         renameIniSection(sourcePath, desiredSection, desiredNewSection);
 
@@ -7338,33 +7856,31 @@ void handleIniCommands(const std::vector<std::string>& cmd, const std::string& p
 
     } else if (command == "remove-ini-key" && cmdSize >= 4) {
 
-        std::string desiredKey = cmd[3];
-
-        removeQuotes(desiredKey);
+        std::string desiredKey = getUnquoted(cmd, 3);
 
         removeIniKey(sourcePath, desiredSection, desiredKey);
 
     } else if ((command == "set-ini-val" || command == "set-ini-value") && cmdSize >= 5) {
 
-        std::string desiredKey = cmd[3];
+        std::string desiredKey = getUnquoted(cmd, 3);
 
-        removeQuotes(desiredKey);
+        
 
-        std::string desiredValue = cmd[4];
+        std::string desiredValue = getUnquoted(cmd, 4);
 
-        removeQuotes(desiredValue);
+        
 
         setIniFileValue(sourcePath, desiredSection, desiredKey, desiredValue);
 
     } else if (command == "set-ini-key" && cmdSize >= 5) {
 
-        std::string desiredKey = cmd[3];
+        std::string desiredKey = getUnquoted(cmd, 3);
 
-        removeQuotes(desiredKey);
+        
 
-        std::string desiredNewKey = cmd[4];
+        std::string desiredNewKey = getUnquoted(cmd, 4);
 
-        removeQuotes(desiredNewKey);
+        
 
         setIniFileKey(sourcePath, desiredSection, desiredKey, desiredNewKey);
 
@@ -7374,13 +7890,13 @@ void handleIniCommands(const std::vector<std::string>& cmd, const std::string& p
 
         // desiredSection is used as patternKey here (empty string = all sections)
 
-        std::string desiredKey = cmd[3];
+        std::string desiredKey = getUnquoted(cmd, 3);
 
-        removeQuotes(desiredKey);
+        
 
-        std::string desiredValue = cmd[4];
+        std::string desiredValue = getUnquoted(cmd, 4);
 
-        removeQuotes(desiredValue);
+        
 
         if (!ult::isFile(sourcePath))
 
@@ -7396,9 +7912,9 @@ void handleIniCommands(const std::vector<std::string>& cmd, const std::string& p
 
         // desiredSection is used as patternKey here (empty string = all sections)
 
-        std::string desiredKey = cmd[3];
+        std::string desiredKey = getUnquoted(cmd, 3);
 
-        removeQuotes(desiredKey);
+        
 
         if (!ult::isFile(sourcePath))
 
@@ -7422,13 +7938,15 @@ void handleJsonCommands(const std::vector<std::string>& cmd, const std::string& 
 
         return;
 
-    std::string sourcePath = cmd[1];
+    
 
-    preprocessPath(sourcePath, packagePath);
+    std::string sourcePath = getCmdPath(cmd, 1, packagePath);
 
-    std::string key = cmd[2];
+    
 
-    removeQuotes(key);
+    std::string key = getUnquoted(cmd, 2);
+
+    
 
     std::string value;
 
@@ -7600,59 +8118,71 @@ void handleHexByCustom(const std::string& sourcePath, const std::string& customP
 
 }
 
-void rebootToHekateConfig(Payload::HekateConfigList& configList, const std::string& option, bool isIni) {
 
-    int rebootIndex = -1;  // Initialize rebootIndex to -1, indicating no match found
 
-    auto configIterator = configList.begin();
+
+
+// Before a reboot or power off: nothing of ours may read the SD card while the system shuts down
+
+// (an SD read then can turn a reboot into a power off). Returns once a notification scan that is
+
+// already running has finished.
+
+static void quietForPowerOff() {
+
+    ult::glass::stopForPowerOff();
+
+    ult::anim::stopForPowerOff();
+
+    tsl::powerOffPending.store(true, std::memory_order_release);
+
+    std::lock_guard<std::mutex> lock(tsl::notificationJsonMutex);
+
+}
+
+
+
+// The hekate boot entry an option names (its position in the list, or its name), or nullptr
+
+const Payload::HekateConfig* findHekateConfig(const Payload::HekateConfigList& configList, const std::string& option) {
 
     if (std::all_of(option.begin(), option.end(), ::isdigit)) {
 
-        if (!isValidNumber(option)) {
+        if (!isValidNumber(option)) return nullptr;
 
-            return;
+        const int index = ult::stoi(option);
 
-        }
+        if (index < 0 || static_cast<size_t>(index) >= configList.size()) return nullptr;
 
-        rebootIndex = ult::stoi(option);
-
-        std::advance(configIterator, rebootIndex);
-
-    } else {
-
-        for (auto it = configList.begin(); it != configList.end(); ++it) {
-
-            if (it->name == option) {
-
-                rebootIndex = std::distance(configList.begin(), it);
-
-                configIterator = it;  // Update the iterator to the matching element
-
-                break;
-
-            }
-
-        }
+        return &*std::next(configList.begin(), index);
 
     }
 
-    if (rebootIndex != -1) {
+    for (const auto& config : configList)
 
-        Payload::RebootToHekateConfig(*configIterator, isIni);
+        if (config.name == option) return &config;
 
-    }
+    return nullptr;
+
+}
+
+
+
+// Reboots into a hekate boot entry (by position or name). False if there is no such entry or
+
+// the reboot couldn't be set up.
+
+bool rebootToHekateConfig(Payload::HekateConfigList& configList, const std::string& option, bool isIni) {
+
+    const Payload::HekateConfig* config = findHekateConfig(configList, option);
+
+    return config && Payload::RebootToHekateConfig(*config, isIni);
 
 }
 
-inline std::string getUnquoted(const std::vector<std::string>& cmd, size_t index) {
 
-    std::string value = cmd[index];
 
-    removeQuotes(value);
 
-    return value;
-
-}
 
 inline void setCommandFailed() {
 
@@ -7744,7 +8274,7 @@ static inline u64 parseTid(const std::string& s) {
 
 // This is true whether the module is currently running or not.
 
-inline bool moduleExists(u64 programId) {
+bool moduleExists(u64 programId) {
 
     if (programId == 0) return false;
 
@@ -7800,9 +8330,337 @@ static inline bool ipcPollExit(u64 programId) {
 
 }
 
+
+
+// ---------------------------------------------------------------------------
+
+// HOME button press for Settings > Home Shortcut.
+
+//
+
+// Overlays run with AppletType_None, so the applet "RequestHomeMenu" route is unavailable.
+
+// Instead a temporary virtual controller is attached through hid:dbg (HDLS), HOME is pressed
+
+// and released on it, and everything is torn down again, on every path, so no phantom
+
+// controller is left connected.
+
+//
+
+// The controller is a Pro Controller with a player slot of its own. When the game has no slot
+
+// left for it (Mario Kart 8 with 4 players), it is a right Joy-Con on the rail instead, which
+
+// hid merges into an existing controller rather than giving it a slot. The shortcut attaches
+
+// first (and stays open with a warning if that fails), then presses once the overlay is closed.
+
+// ---------------------------------------------------------------------------
+
+constexpr u64 kHomeShortHold = 100'000'000ULL;  // 100 ms: a normal click
+
+constexpr u64 kHomeLongHold  = 510'000'000ULL;  // 510 ms: a long press (quick settings)
+
+
+
+struct HomePad {
+
+    void* workMem = nullptr;           // HDLS work buffer (nullptr: not attached)
+
+    HiddbgHdlsSessionId session = {};
+
+    HiddbgHdlsHandle handle = {};
+
+};
+
+
+
+// Attaches the virtual controller (see above). False, with nothing left attached, if it can't.
+
+static bool attachHomePad(HomePad& pad) {
+
+    constexpr size_t kWorkMemSize = 0x1000;             // HDLS work buffer: 0x1000 bytes, 0x1000-aligned
+
+
+
+    if (R_FAILED(hiddbgInitialize()))
+
+        return false;
+
+
+
+    if ((pad.workMem = aligned_alloc(kWorkMemSize, kWorkMemSize))) {
+
+        if (R_SUCCEEDED(hiddbgAttachHdlsWorkBuffer(&pad.session, pad.workMem, kWorkMemSize))) {
+
+            HiddbgHdlsDeviceInfo device = {};
+
+            device.deviceType         = HidDeviceType_FullKey3;          // Pro Controller
+
+            device.npadInterfaceType  = HidNpadInterfaceType_Bluetooth;  // dedicated controller (not merged)
+
+            device.singleColorBody    = RGBA8_MAXALPHA(0x2D, 0x2D, 0x2D);
+
+            device.singleColorButtons = RGBA8_MAXALPHA(0xE6, 0xE6, 0xE6);
+
+            device.colorLeftGrip      = device.singleColorBody;
+
+            device.colorRightGrip     = device.singleColorBody;
+
+            if (R_SUCCEEDED(hiddbgAttachHdlsVirtualDevice(&pad.handle, &device)))
+
+                return true;
+
+
+
+            device.deviceType         = HidDeviceType_JoyRight1;         // right Joy-Con (has HOME)
+
+            device.npadInterfaceType  = HidNpadInterfaceType_Rail;       // merged, needs no slot
+
+            if (R_SUCCEEDED(hiddbgAttachHdlsVirtualDevice(&pad.handle, &device)))
+
+                return true;
+
+
+
+            hiddbgReleaseHdlsWorkBuffer(pad.session);
+
+        }
+
+        free(pad.workMem);
+
+        pad.workMem = nullptr;
+
+    }
+
+    hiddbgExit();
+
+    return false;
+
+}
+
+
+
+// Presses HOME for holdNs on an attached pad, then detaches it and cleans up (always).
+
+static bool pressHomePad(HomePad& pad, const u64 holdNs) {
+
+    constexpr u64 kAttachSettle  = 100'000'000ULL;   // let hid register the new device before input
+
+    constexpr u64 kReleaseSettle =  50'000'000ULL;   // let the release register before detaching
+
+
+
+    if (!pad.workMem)
+
+        return false;
+
+
+
+    HiddbgHdlsState state = {};
+
+    state.battery_level = 4; // full
+
+
+
+    svcSleepThread(kAttachSettle);
+
+    state.buttons = HiddbgNpadButton_Home;
+
+    const bool pressed = R_SUCCEEDED(hiddbgSetHdlsState(pad.handle, &state));
+
+
+
+    svcSleepThread(holdNs);
+
+    state.buttons = 0;
+
+    hiddbgSetHdlsState(pad.handle, &state); // always release, even if the press failed
+
+
+
+    svcSleepThread(kReleaseSettle);
+
+    hiddbgDetachHdlsVirtualDevice(pad.handle);
+
+    hiddbgReleaseHdlsWorkBuffer(pad.session);
+
+    free(pad.workMem);
+
+    pad.workMem = nullptr;
+
+    hiddbgExit();
+
+    return pressed;
+
+}
+
+
+
 // Main processCommand function
 
-void processCommand(const std::vector<std::string>& cmd, const std::string& packagePath = "", const std::string& selectedCommand = "") {
+// The checks a package can run plainly or negated ("!name"): sets the command result (inverted
+
+// when negated) and returns true if `name` is one of them. Missing arguments give what they gave
+
+// before either way (a failed command, or no result), never inverted.
+
+static bool runCheckCommand(std::string_view name, const std::vector<std::string>& cmd, const std::string& packagePath, bool negate) {
+
+    const size_t cmdSize = cmd.size();
+
+    if (name == "ipc_exists") {
+
+        // [!]ipc_exists <SERVICE_NAME>: registered (smGetServiceOriginal never blocks on an
+
+        // unregistered name)
+
+        if (cmdSize >= 2) {
+
+            Handle handle = INVALID_HANDLE;
+
+            const bool registered = R_SUCCEEDED(smGetServiceOriginal(&handle, smEncodeName(cmd[1].c_str())));
+
+            if (registered) svcCloseHandle(handle);
+
+            setCommandResult(registered != negate);
+
+        }
+
+        return true;
+
+    }
+
+    if (name == "path_exists") {
+
+        if (cmdSize >= 2) {
+
+            std::string sourcePath = getCmdPath(cmd, 1, packagePath);
+
+            setCommandResult(ult::isFileOrDirectory(sourcePath) != negate);
+
+        }
+
+        return true;
+
+    }
+
+    if (name == "module_exists" || name == "module_is_active") {
+
+        setCommandResult(cmdSize >= 2 && ((name == "module_exists" ? moduleExists(parseTid(cmd[1]))
+
+                                                                    : moduleIsActive(parseTid(cmd[1]))) != negate));
+
+        return true;
+
+    }
+
+    const bool txt = name == "matching_txt_line", hex = name == "matching_hex_val",
+
+               hexCustom = name == "matching_hex_val_custom", ini = name == "matching_ini_val";
+
+    if (!txt && !hex && !hexCustom && !ini) return false;
+
+    // [!]matching_txt_line <path> <line...>, [!]matching_hex_val <path> <offset> <hex>,
+
+    // [!]matching_hex_val_custom <path> <ascii_pattern> <offset> <hex>,
+
+    // [!]matching_ini_val <path> <section> <key> <value...>
+
+    if (cmdSize < (txt ? 3u : hex ? 4u : 5u)) {
+
+        setCommandFailed();
+
+        return true;
+
+    }
+
+    std::string path = getCmdPath(cmd, 1, packagePath);
+
+    bool match;
+
+    if (txt || ini) {
+
+        const size_t first = txt ? 2 : 4;            // the rest of the line, joined by spaces
+
+        std::string value = getUnquoted(cmd, first);
+
+        for (size_t i = first + 1; i < cmdSize; ++i) { value += ' '; value += getUnquoted(cmd, i); }
+
+        if (txt) match = txtLineExists(path, value);
+
+        else {
+
+            std::string actual = parseValueFromIniSection(path, getUnquoted(cmd, 2), getUnquoted(cmd, 3));
+
+            removeQuotes(actual);
+
+            match = actual == value;
+
+        }
+
+    } else if (hex) {
+
+        const uint32_t offset = static_cast<uint32_t>(isValidNumber(cmd[2]) ? std::strtoul(cmd[2].c_str(), nullptr, 0) : 0u);
+
+        match = hexValMatches(path, offset, getUnquoted(cmd, 3));
+
+    } else {
+
+        match = hexValMatchesCustom(path, getUnquoted(cmd, 2), getUnquoted(cmd, 3), getUnquoted(cmd, 4));
+
+    }
+
+    setCommandResult(match != negate);
+
+    return true;
+
+}
+
+
+
+// Reboots into a payload file: directly on Erista, else through a hekate ini entry made for it
+
+// (/bootloader/ini/<file>.ini, written afresh when freshIni). False if it couldn't be set up.
+
+static bool rebootToPayloadFile(const std::string& payloadPath, bool freshIni) {
+
+    const std::string fileName = getNameFromPath(payloadPath);
+
+    if (util::IsErista()) {
+
+        Payload::PayloadConfig reboot_payload = { fileName, payloadPath };
+
+        return Payload::RebootToPayload(reboot_payload);
+
+    }
+
+    std::string strippedPath = payloadPath;
+
+    if (strippedPath.compare(0, ROOT_PATH.length(), ROOT_PATH) == 0)
+
+        strippedPath.erase(0, ROOT_PATH.length());
+
+    const std::string iniPath = "/bootloader/ini/" + fileName + ".ini";
+
+    if (freshIni) deleteFileOrDirectory(iniPath);
+
+    setIniFileValue(iniPath, fileName, "payload", strippedPath);
+
+    setIniFileValue(iniPath, fileName, "bootwait", "0");
+
+    Payload::HekateConfigList iniConfigList = Payload::LoadIniConfigList();
+
+    return rebootToHekateConfig(iniConfigList, fileName, true);
+
+}
+
+
+
+void processCommand(const std::vector<std::string>& cmd, const std::string& packagePath = {}, const std::string& selectedCommand = {}) {
+
+    noteOverlayFolderCommand(cmd);
 
     const std::string& commandName = cmd[0];
 
@@ -7892,17 +8750,11 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 
                 if (cmdSize >= 4) {
 
-                    std::string path1 = cmd[1];
+                    std::string path1 = getCmdPath(cmd, 1, packagePath);
 
-                    preprocessPath(path1, packagePath);
+                    std::string path2 = getCmdPath(cmd, 2, packagePath);
 
-                    std::string path2 = cmd[2];
-
-                    preprocessPath(path2, packagePath);
-
-                    std::string outputPath = cmd[3];
-
-                    preprocessPath(outputPath, packagePath);
+                    std::string outputPath = getCmdPath(cmd, 3, packagePath);
 
                     if (path1.find('*') != std::string::npos)
 
@@ -7960,9 +8812,7 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 
                     preprocessUrl(fileUrl);
 
-                    std::string destinationPath = cmd[2];
-
-                    preprocessPath(destinationPath, packagePath);
+                    std::string destinationPath = getCmdPath(cmd, 2, packagePath);
 
                     bool downloadSuccess = false;
 
@@ -7992,13 +8842,9 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 
                     }
 
-                    commandSuccess.store(
+                    
 
-                        downloadSuccess && commandSuccess.load(std::memory_order_acquire),
-
-                        std::memory_order_release
-
-                    );
+                    if (!downloadSuccess) setCommandFailed();
 
                 }
 
@@ -8008,9 +8854,7 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 
             if (cmdSize >= 2 && commandName == "dot-clean") {
 
-                std::string path = cmd[1];
-
-                preprocessPath(path, packagePath);
+                std::string path = getCmdPath(cmd, 1, packagePath);
 
                 dotCleanDirectory(path);
 
@@ -8102,13 +8946,7 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 
                         setIniFileValue(RYZHAND_CONFIG_INI_PATH, RYZHAND_PROJECT_NAME, IN_OVERLAY_STR, TRUE_STR);
 
-                        exitingRyzhand.store(true, std::memory_order_release);
-
-                        ult::launchingOverlay.store(true, std::memory_order_release);
-
-                        tsl::setNextOverlay(OVERLAY_PATH+"ovlmenu.ovl");
-
-                        tsl::Overlay::get()->close(true);
+                        relaunchRyzhand();
 
                     } else if (selection == "to_packages") {
 
@@ -8116,13 +8954,7 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 
                         setIniFileValue(RYZHAND_CONFIG_INI_PATH, RYZHAND_PROJECT_NAME, IN_OVERLAY_STR, TRUE_STR);
 
-                        exitingRyzhand.store(true, std::memory_order_release);
-
-                        ult::launchingOverlay.store(true, std::memory_order_release);
-
-                        tsl::setNextOverlay(OVERLAY_PATH+"ovlmenu.ovl");
-
-                        tsl::Overlay::get()->close(true);
+                        relaunchRyzhand();
 
                     } else if (selection == "package") {
 
@@ -8140,13 +8972,7 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 
                         if (requestOverlayExit()) {
 
-                            exitingRyzhand.store(true, std::memory_order_release);
-
-                            ult::launchingOverlay.store(true, std::memory_order_release);
-
-                            tsl::setNextOverlay(OVERLAY_PATH+"ovlmenu.ovl");
-
-                            tsl::Overlay::get()->close(true);
+                            relaunchRyzhand();
 
                         }
 
@@ -8156,13 +8982,7 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 
                 } else {
 
-                    exitingRyzhand.store(true, std::memory_order_release);
-
-                    ult::launchingOverlay.store(true, std::memory_order_release);
-
-                    tsl::setNextOverlay(OVERLAY_PATH+"ovlmenu.ovl");
-
-                    tsl::Overlay::get()->close(true);
+                    relaunchRyzhand();
 
                 }
 
@@ -8184,13 +9004,9 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 
                 if (cmdSize >= 3) {
 
-                    std::string wildcardPattern = cmd[1];
+                    std::string wildcardPattern = getCmdPath(cmd, 1, packagePath);
 
-                    preprocessPath(wildcardPattern, packagePath);
-
-                    std::string outputDir = cmd[2];
-
-                    preprocessPath(outputDir, packagePath);
+                    std::string outputDir = getCmdPath(cmd, 2, packagePath);
 
                     createFlagFiles(wildcardPattern, outputDir);
 
@@ -8218,9 +9034,9 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 
                 if (cmdSize >= 4) {
 
-                    std::string sourcePath = cmd[1];
+                    std::string sourcePath = getCmdPath(cmd, 1, packagePath);
 
-                    preprocessPath(sourcePath, packagePath);
+                    
 
                     const std::string secondArg = getUnquoted(cmd, 2);
 
@@ -8278,29 +9094,7 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 
         case 'i':
 
-            if (commandName == "ipc_exists") {
-
-                // ipc_exists <SERVICE_NAME>  — success when service is registered.
-
-                // smGetServiceOriginal never blocks on an unregistered name.
-
-                if (cmdSize >= 2) {
-
-                    Handle handle = INVALID_HANDLE;
-
-                    const bool registered = R_SUCCEEDED(
-
-                        smGetServiceOriginal(&handle, smEncodeName(cmd[1].c_str())));
-
-                    if (registered) svcCloseHandle(handle);
-
-                    setCommandResult(registered);
-
-                }
-
-                return;
-
-            }
+            if (runCheckCommand(commandName, cmd, packagePath, false)) return;
 
             if (commandName == "ipc-exec") {
 
@@ -8344,6 +9138,8 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 
         case 'm':
 
+            if (runCheckCommand(commandName, cmd, packagePath, false)) return;
+
             if (commandName == "mkdir" || commandName == "make") {
 
                 handleMakeDirCommand(cmd, packagePath);
@@ -8365,100 +9161,6 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
             if ((commandName.compare(0, 7, "mirror_") == 0) || (commandName.compare(0, 7, "mirror-") == 0)) {
 
                 handleMirrorCommand(cmd, packagePath);
-
-                return;
-
-            }
-
-            if (commandName == "matching_txt_line") {
-
-                // [!]matching_txt_line <path> <line...>
-
-                if (cmdSize >= 3) {
-
-                    std::string path = cmd[1];
-
-                    preprocessPath(path, packagePath);
-
-                    std::string line = getUnquoted(cmd, 2);
-
-                    for (size_t i = 3; i < cmdSize; ++i) { line += ' '; line += getUnquoted(cmd, i); }
-
-                    const bool match = txtLineExists(path, line);
-
-                    setCommandResult(match);
-
-                } else { setCommandFailed(); }
-
-                return;
-
-            }
-
-            if (commandName == "matching_hex_val") {
-
-                // [!]matching_hex_val <path> <offset> <hex>
-
-                if (cmdSize >= 4) {
-
-                    std::string path = cmd[1];
-
-                    preprocessPath(path, packagePath);
-
-                    const uint32_t offset = static_cast<uint32_t>(
-
-                        isValidNumber(cmd[2]) ? std::strtoul(cmd[2].c_str(), nullptr, 0) : 0u);
-
-                    const bool match = hexValMatches(path, offset, getUnquoted(cmd, 3));
-
-                    setCommandResult(match);
-
-                } else { setCommandFailed(); }
-
-                return;
-
-            }
-
-            if (commandName == "matching_ini_val") {
-
-                // [!]matching_ini_val <path> <section> <key> <value...>
-
-                if (cmdSize >= 5) {
-
-                    std::string path = cmd[1];
-
-                    preprocessPath(path, packagePath);
-
-                    std::string expected = getUnquoted(cmd, 4);
-
-                    for (size_t i = 5; i < cmdSize; ++i) { expected += ' '; expected += getUnquoted(cmd, i); }
-
-                    std::string actual = parseValueFromIniSection(path, getUnquoted(cmd, 2), getUnquoted(cmd, 3));
-
-                    removeQuotes(actual);
-
-                    setCommandResult(actual == expected);
-
-                } else { setCommandFailed(); }
-
-                return;
-
-            }
-
-            if (commandName == "module_exists") {
-
-                const bool exists = cmdSize >= 2 && moduleExists(parseTid(cmd[1]));
-
-                setCommandResult(exists);
-
-                return;
-
-            }
-
-            if (commandName == "module_is_active") {
-
-                const bool active = cmdSize >= 2 && moduleIsActive(parseTid(cmd[1]));
-
-                setCommandResult(active);
 
                 return;
 
@@ -8794,6 +9496,28 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 
                     }
 
+                    
+
+                    // Snapshot the current package-menu position (if any) so returning from
+
+                    // this overlay with a plain back-out can restore it exactly. No-op if we
+
+                    // aren't inside an interactive package menu (e.g. boot_package/exit_package).
+
+                    if (ult::openCommandInvokedCallback)
+
+                        ult::openCommandInvokedCallback();
+
+
+
+                    // Past the isFile() failure return above, so this only ever fires for an
+
+                    // "open" that's actually about to launch something.
+
+                    lastCommandLaunchesOverlay.store(true, std::memory_order_release);
+
+
+
                     {
 
                         std::lock_guard<std::mutex> lock(ult::overlayLaunchMutex);
@@ -8838,39 +9562,17 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 
         case 'p':
 
-            if (commandName == "path_exists") {
-
-                if (cmdSize >= 2) {
-
-                    std::string sourcePath = cmd[1];
-
-                    preprocessPath(sourcePath, packagePath);
-
-                    setCommandResult(ult::isFileOrDirectory(sourcePath));
-
-                }
-
-            }
+            if (runCheckCommand(commandName, cmd, packagePath, false)) return;
 
             if (commandName == "pchtxt2ips") {
 
                 if (cmdSize >= 3) {
 
-                    std::string sourcePath = cmd[1];
+                    std::string sourcePath = getCmdPath(cmd, 1, packagePath);
 
-                    preprocessPath(sourcePath, packagePath);
+                    std::string destinationPath = getCmdPath(cmd, 2, packagePath);
 
-                    std::string destinationPath = cmd[2];
-
-                    preprocessPath(destinationPath, packagePath);
-
-                    commandSuccess.store(
-
-                        pchtxt2ips(sourcePath, destinationPath) && commandSuccess.load(std::memory_order_acquire),
-
-                        std::memory_order_release
-
-                    );
+                    if (!pchtxt2ips(sourcePath, destinationPath)) setCommandFailed();
 
                 }
 
@@ -8882,31 +9584,17 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 
                 if (cmdSize >= 2) {
 
-                    std::string sourcePath = cmd[1];
-
-                    preprocessPath(sourcePath, packagePath);
+                    std::string sourcePath = getCmdPath(cmd, 1, packagePath);
 
                     if (cmdSize >= 3) {
 
                         const std::string cheatName = cmd[2];
 
-                        commandSuccess.store(
-
-                            pchtxt2cheat(sourcePath, cheatName) && commandSuccess.load(std::memory_order_acquire),
-
-                            std::memory_order_release
-
-                        );
+                        if (!pchtxt2cheat(sourcePath, cheatName)) setCommandFailed();
 
                     } else {
 
-                        commandSuccess.store(
-
-                            pchtxt2cheat(sourcePath) && commandSuccess.load(std::memory_order_acquire),
-
-                            std::memory_order_release
-
-                        );
+                        if (!pchtxt2cheat(sourcePath)) setCommandFailed();
 
                     }
 
@@ -8982,9 +9670,11 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 
                 const std::string refreshPattern = getUnquoted(cmd, 1);
 
-                std::string refreshPattern2 = "";
+                std::string refreshPattern2;
 
-                std::string refreshPattern3 = "";
+                std::string refreshPattern3;
+
+                
 
                 if (cmdSize > 2)
 
@@ -9018,13 +9708,7 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 
                         if (requestOverlayReload()) {
 
-                            exitingRyzhand.store(true, std::memory_order_release);
-
-                            ult::launchingOverlay.store(true, std::memory_order_release);
-
-                            tsl::setNextOverlay(OVERLAY_PATH+"ovlmenu.ovl");
-
-                            tsl::Overlay::get()->close(true);
+                            relaunchRyzhand();
 
                         }
 
@@ -9033,6 +9717,12 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
                     }
 
                 }
+
+
+
+                quietForPowerOff();
+
+
 
                 bool launchUpdaterPayload = false;
 
@@ -9062,37 +9752,7 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 
                     if (isFile(rebootOption)) {
 
-                        const std::string fileName = getNameFromPath(rebootOption);
-
-                        if (util::IsErista()) {
-
-                            Payload::PayloadConfig reboot_payload = { fileName, rebootOption };
-
-                            Payload::RebootToPayload(reboot_payload);
-
-                        } else {
-
-                            std::string strippedRebootOption = rebootOption;
-
-                            if (strippedRebootOption.compare(0, ROOT_PATH.length(), ROOT_PATH) == 0) {
-
-                                strippedRebootOption.erase(0, ROOT_PATH.length());
-
-                            }
-
-                            const std::string iniPath = "/bootloader/ini/" + fileName + ".ini";
-
-                            deleteFileOrDirectory(iniPath);
-
-                            setIniFileValue(iniPath, fileName, "payload", strippedRebootOption);
-
-                            setIniFileValue(iniPath, fileName, "bootwait", "0");
-
-                            Payload::HekateConfigList iniConfigList = Payload::LoadIniConfigList();
-
-                            rebootToHekateConfig(iniConfigList, fileName, true);
-
-                        }
+                        rebootToPayloadFile(rebootOption, true);
 
                     } else {
 
@@ -9106,6 +9766,8 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 
                     std::string rebootOption;
 
+                    bool targeted = false, ready = false;   // a set destination, and whether it was set up
+
                     if (cmdSize >= 2) {
 
                         rebootOption = getUnquoted(cmd, 1);
@@ -9118,13 +9780,17 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 
                                 Payload::HekateConfigList bootConfigList = Payload::LoadHekateConfigList();
 
-                                rebootToHekateConfig(bootConfigList, option, false);
+                                targeted = true;
+
+                                ready = rebootToHekateConfig(bootConfigList, option, false);
 
                             } else if (rebootOption == "ini") {
 
                                 Payload::HekateConfigList iniConfigList = Payload::LoadIniConfigList();
 
-                                rebootToHekateConfig(iniConfigList, option, true);
+                                targeted = true;
+
+                                ready = rebootToHekateConfig(iniConfigList, option, true);
 
                             }
 
@@ -9132,43 +9798,21 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 
                         if (rebootOption == "UMS") {
 
-                            Payload::RebootToHekateUMS(Payload::UmsTarget_Sd);
+                            targeted = true;
+
+                            ready = Payload::RebootToHekateUMS(Payload::UmsTarget_Sd);
 
                         } else if (rebootOption == "HEKATE" || rebootOption == "hekate") {
 
-                            Payload::RebootToHekateMenu();
+                            targeted = true;
+
+                            ready = Payload::RebootToHekateMenu();
 
                         } else if (isFile(rebootOption)) {
 
-                            const std::string fileName = getNameFromPath(rebootOption);
+                            targeted = true;
 
-                            if (util::IsErista()) {
-
-                                Payload::PayloadConfig reboot_payload = {fileName, rebootOption};
-
-                                Payload::RebootToPayload(reboot_payload);
-
-                            } else {
-
-                                std::string strippedRebootOption = rebootOption;
-
-                                if (strippedRebootOption.compare(0, ROOT_PATH.length(), ROOT_PATH) == 0) {
-
-                                    strippedRebootOption.erase(0, ROOT_PATH.length());
-
-                                }
-
-                                const std::string iniPath = "/bootloader/ini/" + fileName + ".ini";
-
-                                setIniFileValue(iniPath, fileName, "payload", strippedRebootOption);
-
-                                setIniFileValue(iniPath, fileName, "bootwait", "0");
-
-                                Payload::HekateConfigList iniConfigList = Payload::LoadIniConfigList();
-
-                                rebootToHekateConfig(iniConfigList, fileName, true);
-
-                            }
+                            ready = rebootToPayloadFile(rebootOption, false);
 
                         }
 
@@ -9178,7 +9822,29 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 
                         Payload::RebootToHekate();
 
+
+
+                    // A destination that couldn't be set up fails the command (the console stays
+
+                    // on) instead of a plain reboot into hekate's default entry
+
+                    if (targeted && !ready) {
+
+                        tsl::powerOffPending.store(false, std::memory_order_release);
+
+                        setCommandFailed();
+
+                        return;
+
+                    }
+
                 }
+
+                
+
+                // The one reboot request, with our SD card already unmounted (the Payload calls
+
+                // above only set the destination)
 
                 i2cExit();
 
@@ -9304,6 +9970,8 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 
                 } else {
 
+                    quietForPowerOff();
+
                     fsdevUnmountAll();
 
                     Payload::StageUsbPdTeardown();
@@ -9324,9 +9992,7 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 
                 if (cmdSize >= 2) {
 
-                    std::string filePath = cmd[1];
-
-                    preprocessPath(filePath, packagePath);
+                    std::string filePath = getCmdPath(cmd, 1, packagePath);
 
                     const std::string parentDir = filePath.substr(0, filePath.rfind('/'));
 
@@ -9350,21 +10016,11 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 
             if (cmdSize >= 3 && commandName == "unzip") {
 
-                std::string sourcePath = cmd[1];
+                std::string sourcePath = getCmdPath(cmd, 1, packagePath);
 
-                preprocessPath(sourcePath, packagePath);
+                std::string destinationPath = getCmdPath(cmd, 2, packagePath);
 
-                std::string destinationPath = cmd[2];
-
-                preprocessPath(destinationPath, packagePath);
-
-                commandSuccess.store(
-
-                    unzipFile(sourcePath, destinationPath) && commandSuccess.load(std::memory_order_acquire),
-
-                    std::memory_order_release
-
-                );
+                if (!unzipFile(sourcePath, destinationPath)) setCommandFailed();
 
                 return;
 
@@ -9420,129 +10076,9 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 
         case '!':
 
-            if (commandName == "!ipc_exists") {
+            runCheckCommand(std::string_view(commandName).substr(1), cmd, packagePath, true);   // the same checks, inverted
 
-                // !ipc_exists <SERVICE_NAME> — success when NOT registered.
-
-                if (cmdSize >= 2) {
-
-                    Handle handle = INVALID_HANDLE;
-
-                    const bool registered = R_SUCCEEDED(
-
-                        smGetServiceOriginal(&handle, smEncodeName(cmd[1].c_str())));
-
-                    if (registered) svcCloseHandle(handle);
-
-                    setCommandResult(!registered);
-
-                }
-
-                return;
-
-            }
-
-            if (commandName == "!matching_txt_line") {
-
-                // !matching_txt_line <path> <line...>
-
-                if (cmdSize >= 3) {
-
-                    std::string path = cmd[1];
-
-                    preprocessPath(path, packagePath);
-
-                    std::string line = getUnquoted(cmd, 2);
-
-                    for (size_t i = 3; i < cmdSize; ++i) { line += ' '; line += getUnquoted(cmd, i); }
-
-                    setCommandResult(!txtLineExists(path, line));
-
-                } else { setCommandFailed(); }
-
-                return;
-
-            }
-
-            if (commandName == "!matching_hex_val") {
-
-                // !matching_hex_val <path> <offset> <hex>
-
-                if (cmdSize >= 4) {
-
-                    std::string path = cmd[1];
-
-                    preprocessPath(path, packagePath);
-
-                    const uint32_t offset = static_cast<uint32_t>(
-
-                        isValidNumber(cmd[2]) ? std::strtoul(cmd[2].c_str(), nullptr, 0) : 0u);
-
-                    setCommandResult(!hexValMatches(path, offset, getUnquoted(cmd, 3)));
-
-                } else { setCommandFailed(); }
-
-                return;
-
-            }
-
-            if (commandName == "!matching_ini_val") {
-
-                // !matching_ini_val <path> <section> <key> <value...>
-
-                if (cmdSize >= 5) {
-
-                    std::string path = cmd[1];
-
-                    preprocessPath(path, packagePath);
-
-                    std::string expected = getUnquoted(cmd, 4);
-
-                    for (size_t i = 5; i < cmdSize; ++i) { expected += ' '; expected += getUnquoted(cmd, i); }
-
-                    std::string actual = parseValueFromIniSection(path, getUnquoted(cmd, 2), getUnquoted(cmd, 3));
-
-                    removeQuotes(actual);
-
-                    setCommandResult(actual != expected);
-
-                } else { setCommandFailed(); }
-
-                return;
-
-            }
-
-            if (commandName == "!module_exists") {
-
-                setCommandResult(cmdSize >= 2 && !moduleExists(parseTid(cmd[1])));
-
-                return;
-
-            }
-
-            if (commandName == "!module_is_active") {
-
-                setCommandResult(cmdSize >= 2 && !moduleIsActive(parseTid(cmd[1])));
-
-                return;
-
-            }
-
-            if (commandName == "!path_exists") {
-
-                if (cmdSize >= 2) {
-
-                    std::string sourcePath = cmd[1];
-
-                    preprocessPath(sourcePath, packagePath);
-
-                    setCommandResult(!ult::isFileOrDirectory(sourcePath));
-
-                }
-
-                return;
-
-            }
+            break;
 
     }
 
@@ -9570,11 +10106,21 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 
 //   module_is_active  <TID>
 
-//   matching_txt_line <path> <line>
+//   matching_txt_line     <path> <line>
 
-//   matching_hex_val  <path> <offset> <hex>
+//   matching_hex_val      <path> <offset> <hex>
 
-//   matching_ini_val  <path> <section> <key> <value>
+//   matching_hex_val_custom <path> <ascii_pattern> <offset> <hex>
+
+//   matching_ini_val      <path> <section> <key> <value>
+
+//
+
+// matching_hex_val_custom resolves <offset> relative to the file offset of
+
+// <ascii_pattern> (e.g. "CUST"), via the same magic-scan + hexSumCache that
+
+// hex-by-custom-offset uses for writes -- see hexValMatchesCustom() below.
 
 //
 
@@ -9582,7 +10128,7 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 
 //
 
-// The final free-text field (line / value) keeps any embedded spaces.
+// The final free-text field (line / value / hex) keeps any embedded spaces.
 
 // ---------------------------------------------------------------------------
 
@@ -9664,29 +10210,43 @@ inline bool txtLineExists(const std::string& filePath, const std::string& line) 
 
 // opened, so malformed input simply returns false.
 
+// Spaces taken out in place; true if what's left is whole bytes of hex digits (and not empty)
+
+static bool normalizeHexBytes(std::string& hex) {
+
+    size_t w = 0;
+
+    for (size_t r = 0; r < hex.size(); ++r) {
+
+        if (hex[r] != ' ') hex[w++] = hex[r];
+
+    }
+
+    hex.resize(w);
+
+    if (hex.empty() || (hex.size() % 2) != 0) return false;
+
+    for (size_t i = 0; i < hex.size(); ++i) {
+
+        if (!std::isxdigit(static_cast<unsigned char>(hex[i]))) return false;
+
+    }
+
+    return true;
+
+}
+
+
+
 inline bool hexValMatches(const std::string& filePath, uint32_t offset, std::string expectedHex) {
 
     if (!isFile(filePath)) return false;
 
-    // Strip spaces in-place, then validate length and characters.
 
-    size_t w = 0;
 
-    for (size_t r = 0; r < expectedHex.size(); ++r) {
+    if (!normalizeHexBytes(expectedHex)) return false;
 
-        if (expectedHex[r] != ' ') expectedHex[w++] = expectedHex[r];
 
-    }
-
-    expectedHex.resize(w);
-
-    if (expectedHex.empty() || (expectedHex.size() % 2) != 0) return false;
-
-    for (size_t i = 0; i < expectedHex.size(); ++i) {
-
-        if (!std::isxdigit(static_cast<unsigned char>(expectedHex[i]))) return false;
-
-    }
 
     FILE* file = fopen(filePath.c_str(), "rb");
 
@@ -9724,6 +10284,162 @@ inline bool hexValMatches(const std::string& filePath, uint32_t offset, std::str
 
 }
 
+
+
+// Returns true when the bytes at (patternOffset + offset) match expectedHex, where
+
+// patternOffset is the file offset of customAsciiPattern (e.g. "CUST"), resolved via
+
+// the same findHexDataOffsets() magic-scan and hexSumCache that hex-by-custom-offset
+
+// uses for writes -- so this read-side check can never drift out of sync with where
+
+// hex-by-custom-offset actually patches. The hex string is validated (even length,
+
+// hex digits only, spaces ignored) before any file I/O, exactly like hexValMatches().
+
+inline bool hexValMatchesCustom(const std::string& filePath, const std::string& customAsciiPattern,
+
+                                 const std::string& offsetStr, std::string expectedHex) {
+
+    if (!isFile(filePath)) return false;
+
+
+
+    if (!normalizeHexBytes(expectedHex)) return false;
+
+
+
+    const size_t len = expectedHex.size() / 2;
+
+    const std::string actual = parseHexDataAtCustomOffset(filePath, customAsciiPattern, offsetStr, len);
+
+    if (actual.size() != expectedHex.size()) return false;
+
+
+
+    for (size_t i = 0; i < len; ++i) {
+
+        unsigned int a = 0, b = 0;
+
+        if (std::sscanf(actual.c_str() + i * 2, "%2x", &a) != 1) return false;
+
+        if (std::sscanf(expectedHex.c_str() + i * 2, "%2x", &b) != 1) return false;
+
+        if (a != b) return false;
+
+    }
+
+    return true;
+
+}
+
+
+
+// Join the remaining command argv (cmd[1..]) onto a condition string.
+
+//
+
+// Backward compatibility: parseCommandLine() has already removed the quotes that
+
+// package authors wrote, so for plain arguments this reproduces the old behavior
+
+// exactly (args joined with single spaces). Quotes are only added back around an
+
+// argument when they're needed to keep it as one token:
+
+//   - it contains whitespace (e.g. 'some value' or a quoted path with spaces),
+
+//   - it contains a quote character, or
+
+//   - it contains a '{' placeholder ({file_name} etc.) whose expanded value may
+
+//     contain spaces (package folder names) once substituted later.
+
+// Double quotes are preferred because '"' cannot appear in FAT/exFAT file names,
+
+// whereas apostrophes are common in package names ("Mario's Mods").
+
+//
+
+// If the condition text is still empty when the first argument is appended (the
+
+// author wrote ";visibility_condition='path_exists /x'" or "...= path_exists /x"),
+
+// that argument IS the condition (or its mode) and is appended raw, as before.
+
+inline void appendConditionArgs(std::string& condition, const std::vector<std::string>& cmd) {
+
+    for (size_t j = 1; j < cmd.size(); ++j) {
+
+        const std::string& arg = cmd[j];
+
+        if (j == 1 && condition.empty()) {
+
+            condition = arg;
+
+            continue;
+
+        }
+
+        if (arg.empty()) {
+
+            // Old behavior: " " + "" -> the empty arg disappears when tokenized.
+
+            condition += ' ';
+
+            continue;
+
+        }
+
+        const bool hasSpace = arg.find_first_of(" \t") != std::string::npos;
+
+        const bool hasDq    = arg.find('"')  != std::string::npos;
+
+        const bool hasSq    = arg.find('\'') != std::string::npos;
+
+        const bool hasBrace = arg.find('{')  != std::string::npos;
+
+        condition += ' ';
+
+        if (hasSpace || hasDq || hasSq || hasBrace) {
+
+            const char q = hasDq ? '\'' : '"';
+
+            condition += q;
+
+            condition += arg;
+
+            condition += q;
+
+        } else {
+
+            condition += arg;
+
+        }
+
+    }
+
+}
+
+
+
+// Optional per-menu-build cache for matching_ini_val. Each entry is the whole INI
+
+// file parsed once via getParsedDataFromIniFile(), which uses the same line parsing,
+
+// trimming, locking and first-match-wins rule as parseValueFromIniSection(), so the
+
+// result is identical; it just avoids re-reading the file for every list row.
+
+// Only pass a cache for a single, short-lived batch of evaluations (e.g. one
+
+// createUI pass) so it can never serve stale data after commands modify the file.
+
+using MenuConditionIniCache = std::unordered_map<std::string, std::map<std::string, std::map<std::string, std::string>>>;
+
+
+
 // Evaluates a "<mode> <args...>" condition string. Returns true when satisfied.
 
 // Used by both ;visibility_condition= (true -> shown) and
@@ -9732,9 +10448,9 @@ inline bool hexValMatches(const std::string& filePath, uint32_t offset, std::str
 
 // unknown mode or missing argument returns false.
 
-inline bool evaluateMenuCondition(std::string condition, const std::string& packagePath) {
+inline bool evaluateMenuCondition(std::string condition, const std::string& packagePath,
 
-    removeQuotes(condition);
+                                  MenuConditionIniCache* iniCache = nullptr) {
 
     replacePlaceholdersInArg(condition, generalPlaceholders);
 
@@ -9742,11 +10458,35 @@ inline bool evaluateMenuCondition(std::string condition, const std::string& pack
 
     const size_t end = condition.size();
 
-    // Pull the next space-delimited token starting at pos.
+
+
+    // Pull the next token. A token that starts with a single or double quote runs
+
+    // to the matching quote and keeps embedded spaces; anything else runs to the
+
+    // next space (quote characters inside an unquoted word are kept literally).
 
     auto nextToken = [&]() -> std::string {
 
         while (pos < end && condition[pos] == ' ') ++pos;
+
+        if (pos >= end) return {};
+
+        if (condition[pos] == '\'' || condition[pos] == '"') {
+
+            const char quote = condition[pos++];
+
+            const size_t start = pos;
+
+            while (pos < end && condition[pos] != quote) ++pos;
+
+            std::string tok = condition.substr(start, pos - start);
+
+            if (pos < end) ++pos;
+
+            return tok;
+
+        }
 
         const size_t start = pos;
 
@@ -9756,15 +10496,57 @@ inline bool evaluateMenuCondition(std::string condition, const std::string& pack
 
     };
 
-    // The remaining text after pos, leading spaces trimmed (free-text field).
+    // The remaining text (free-text field). Copied verbatim -- same spacing as the
+
+    // old code -- except that a quoted argument (one that starts with a quote at a
+
+    // token boundary, as written by appendConditionArgs) is copied without its
+
+    // quotes. Outer quotes on the whole result are then removed, as before.
+
+    // Since appendConditionArgs only quotes arguments that need it, this equals the
+
+    // old result for every argument list without spaces/quotes/placeholders,
+
+    // e.g. "AA BB CC" -> "AA BB CC", and "'a b' c" -> "a b c".
 
     auto remainder = [&]() -> std::string {
 
         while (pos < end && condition[pos] == ' ') ++pos;
 
-        std::string rest = condition.substr(pos);
+        std::string rest;
 
-        removeQuotes(rest);
+        rest.reserve(end - pos);
+
+        bool atTokenStart = true;
+
+        while (pos < end) {
+
+            const char c = condition[pos];
+
+            if (atTokenStart && (c == '\'' || c == '"')) {
+
+                ++pos;
+
+                while (pos < end && condition[pos] != c) rest += condition[pos++];
+
+                if (pos < end) ++pos;
+
+                atTokenStart = false;
+
+            } else {
+
+                rest += c;
+
+                ++pos;
+
+                atTokenStart = (c == ' ');
+
+            }
+
+        }
+
+        removeQuotes(rest); // old behavior: outer quotes on the free text were stripped
 
         return rest;
 
@@ -9866,6 +10648,24 @@ inline bool evaluateMenuCondition(std::string condition, const std::string& pack
 
     }
 
+    if (mode == "matching_hex_val_custom") {
+
+        std::string path = nextToken();
+
+        std::string pattern = nextToken();
+
+        std::string offsetStr = nextToken();
+
+        const std::string hex = remainder();
+
+        if (path.empty() || pattern.empty() || offsetStr.empty() || hex.empty()) return false;
+
+        preprocessPath(path, packagePath);
+
+        return negate ^ hexValMatchesCustom(path, pattern, offsetStr, hex);
+
+    }
+
     if (mode == "matching_ini_val") {
 
         std::string path = nextToken();
@@ -9880,7 +10680,31 @@ inline bool evaluateMenuCondition(std::string condition, const std::string& pack
 
         preprocessPath(path, packagePath);
 
-        std::string currentVal = parseValueFromIniSection(path, section, key);
+        std::string currentVal;
+
+        if (iniCache) {
+
+            auto it = iniCache->find(path);
+
+            if (it == iniCache->end())
+
+                it = iniCache->emplace(path, getParsedDataFromIniFile(path)).first;
+
+            auto sIt = it->second.find(section);
+
+            if (sIt != it->second.end()) {
+
+                auto kIt = sIt->second.find(key);
+
+                if (kIt != sIt->second.end()) currentVal = kIt->second;
+
+            }
+
+        } else {
+
+            currentVal = parseValueFromIniSection(path, section, key);
+
+        }
 
         removeQuotes(currentVal);
 
@@ -10034,7 +10858,9 @@ void closeInterpreterThread() {
 
 }
 
-int getInterpreterStackSize(const std::string& packagePath = "") {
+
+
+int getInterpreterStackSize(const std::string& packagePath = {}) {
 
     #if USING_LOGGING_DIRECTIVE
 
@@ -10106,11 +10932,13 @@ int getInterpreterStackSize(const std::string& packagePath = "") {
 
 // Combined function - creates thread with work data directly
 
-void executeInterpreterCommands(std::vector<std::vector<std::string>>&& commands,
+void executeInterpreterCommands(std::vector<std::vector<std::string>>&& commands, 
 
-                               const std::string& packagePath = "",
+                               const std::string& packagePath = {}, 
 
-                               const std::string& selectedCommand = "") {
+                               const std::string& selectedCommand = {}) {
+
+    
 
     // Wait for the existing thread to finish
 
@@ -10195,3 +11023,4 @@ void executeInterpreterCommands(std::vector<std::vector<std::string>>&& commands
     threadStart(&interpreterThread);
 
 }
+
