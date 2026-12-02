@@ -111,7 +111,7 @@ jobs:
         shell: bash
         run: |
           git config user.name "Dimasick-git"
-          git config user.email "dimaorynchukk@gmail.com"
+          git config user.email "Dimasick-git@users.noreply.github.com"
           LIBSHA=$(git -C lib/libryazhahand rev-parse --short HEAD)
           VENTAG=$(git -C vendor/ryazhahand-upstream describe --tags --exact-match 2>/dev/null || \
                    git -C vendor/ryazhahand-upstream rev-parse --short HEAD)
