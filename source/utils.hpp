@@ -8138,6 +8138,8 @@ static void quietForPowerOff() {
 
     tsl::powerOffPending.store(true, std::memory_order_release);
 
+    tsl::dock::drainSd();   // окна: начатые обращения к карте — до снятия «sdmc»
+
     std::lock_guard<std::mutex> lock(tsl::notificationJsonMutex);
 
 }
