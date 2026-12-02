@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """
 File: l4t_reboot.py
-Author: Dimasick-git
+Author: ppkantorski
 Description:
     This script is part of the Ryazhahand-Overlay project and is responsible for
     handling the reboot functionality for the project. It interacts with the
@@ -18,7 +18,8 @@ Description:
     For the latest updates and contributions, visit the project's GitHub repository.
     (GitHub Repository: https://github.com/Dimasick-git/Ryazhahand-Overlay)
 
-Copyright (c) 2023 Dimasick-git
+Copyright (c) 2023 ppkantorski
+Modifications (c) 2023-2026 Dimasick-git
 All rights reserved.
 """
 import os, shutil, time

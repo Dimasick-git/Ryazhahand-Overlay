@@ -21,4 +21,4 @@
 Скопируйте нужную папку в `/switch/.packages/<ИмяПакета>/`, отредактируйте `package.ini` под свои задачи и обновите список пакетов в меню Ryzhand.
 
 ---
-Автор (Ryzha-адаптация): **Dimasick-git**
+Copyright (c) 2024 ppkantorski. Ryzha-адаптация: **Dimasick-git**

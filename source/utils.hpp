@@ -2,7 +2,7 @@
 
  * File: utils.hpp
 
- * Author: Dimasick-git
+ * Author: ppkantorski
 
  * Description:
 
@@ -28,7 +28,9 @@
 
  *  Licensed under GPLv2
 
- *  Copyright (c) 2023-2026 Dimasick-git
+ *  Copyright (c) 2023-2026 ppkantorski
+
+ *  Modifications (c) 2023-2026 Dimasick-git
 
  ********************************************************************************/
 
@@ -118,7 +120,7 @@ static std::string memoryModel = UNAVAILABLE_SELECTION;
 
 static std::string memorySize = UNAVAILABLE_SELECTION;
 
-// PR #b7aff08: cache hekate version once at startup -- extractVersionFromBinary
+// Версия hekate читается один раз при старте: extractVersionFromBinary
 
 // читает 100+ MB update.bin, и дёргать его на каждый placeholder eval -- плохо.
 
@@ -8880,15 +8882,15 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 
                         preprocessPath(iniPath, packagePath);
 
-                        // PR #b7aff08: при ссылке на ini из ДРУГОГО пакета
+                        // При ссылке на ini из ДРУГОГО пакета
 
                         // executeIniCommands должен видеть packagePath того
 
                         // ini-файла, иначе относительные пути внутри секций
 
-                        // resolved'ятся в текущий пакет (источник "пакет не
+                        // resolved'ятся в текущий пакет ("пакет не
 
-                        // открывается" / тихие фейлы copy/move).
+                        // открывается", тихие ошибки copy/move).
 
                         const size_t lastSlash = iniPath.find_last_of('/');
 

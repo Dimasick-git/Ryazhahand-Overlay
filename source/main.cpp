@@ -2,7 +2,7 @@
 
  * File: main.cpp
 
- * Author: Dimasick-git
+ * Author: ppkantorski
 
  * Description:
 
@@ -42,7 +42,9 @@
 
  *  Licensed under GPLv2
 
- *  Copyright (c) 2023-2026 Dimasick-git
+ *  Copyright (c) 2023-2026 ppkantorski
+
+ *  Modifications (c) 2023-2026 Dimasick-git
 
  ********************************************************************************/
 
@@ -101,12 +103,6 @@ using namespace ult;
 static bool g_hidsysReady = false;
 
 static bool g_hidsysInitNotified = false;
-
-// g_hidsysSetNotified удалён -- объявлен был под set-уведомления
-
-// hidsys, но в кодовой базе ни разу не используется. Если понадобится,
-
-// поднимем обратно при подключении notif-pipeline.
 
 // homeLedEnabled = false по умолчанию: фича "мигать HOME LED на каждое
 
@@ -977,14 +973,6 @@ static void applyHomeLedPatternForKeys(uint64_t keysDown, uint64_t /*keysHeld*/)
     setHomeLedPatternForAllControllers(p, 0);  // без timeout
 
 }
-
-// applyHomeLedPatternForKeysDISABLED удалён (200 строк мёртвого кода). Был
-
-// прототипом per-button мерцания; функциональность теперь покрывается
-
-// режимом OnPress в applyHomeLedPatternForKeys -- более экономным
-
-// (один паттерн вместо 16) и троттлингованным.
 
 // Memory ordering constants for cleaner syntax
 
@@ -2258,7 +2246,7 @@ bool handleRunningInterpreter(uint64_t& keysDown, uint64_t& keysHeld) {
 
 static u64 holdStartTick = 0;
 
-// holdDurationMs живёт в ult:: (libryazhahand, processHold). Локальная static убрана: была неоднозначность с ult::holdDurationMs после bump до v2.4.5.
+// Длительность удержания — ult::holdDurationMs (libryazhahand), её читает processHold.
 
 static std::string lastSelectedListItemFooter;
 
@@ -2402,13 +2390,7 @@ bool processHold(uint64_t keysDown, uint64_t keysHeld, u64& holdStartTick, bool&
 
     const u64 elapsedMs = armTicksToNs(armGetSystemTick() - holdStartTick) / 1000000;
 
-    // PR #309 backport: было захардкожено / 4000. Теперь делитель из
-
-    // ult::holdDurationMs, настраивается в UI Settings -> Input -> Hold Time.
-
-    // 0 в качестве защиты не должен случиться (UI клампит), но на всякий --
-
-    // fallback на 4000 чтобы не делить на ноль.
+    // Делитель — ult::holdDurationMs (Настройки -> Управление); 0 меню не даёт, но на него — 4000.
 
     const u64 holdMs = (ult::holdDurationMs > 0) ? ult::holdDurationMs : 4000ull;
 
@@ -2542,31 +2524,7 @@ static tsl::Color getCurrentTextColor() {
 
 // ──────────────────────────────────────────────────────────────────────
 
-// TXT-читалка (полностью переписана v2.3.x).
-
-//
-
-// Что было плохо в старой версии:
-
-//   - Жёсткий лимит 52 chars/line: для Cyrillic (2 байта на букву в UTF-8)
-
-//     это резало в середине символа -- получался "мусор" вместо текста.
-
-//   - Без word-wrap по реальной пиксельной ширине: широкие строки уходили
-
-//     за правый край и обрезались.
-
-//   - Размер видимой страницы -- 24 строки -- захардкожен; на разных
-
-//     темах с разным line-height съезжал и резал низ.
-
-//   - Был только постраничный/построчный скролл, без индикатора прогресса
-
-//     справа.
-
-//
-
-// Новый дизайн:
+// TXT-читалка.
 
 //   - Файл читается один раз в std::string, BOM срезается.
 
@@ -4468,15 +4426,11 @@ private:
 
                         downloadFile(INCLUDED_THEME_FOLDER_URL+"ryz.ini", THEMES_PATH, false, true);
 
-                        //downloadPercentage.store(-1, release);
-
                     }
 
                     if (!isFile(THEMES_PATH+"ryz-blue.ini")) {
 
                         downloadFile(INCLUDED_THEME_FOLDER_URL+"ryz-blue.ini", THEMES_PATH, false, true);
-
-                        //downloadPercentage.store(-1, release);
 
                     }
 
@@ -7100,13 +7054,7 @@ public:
 
             createToggleListItem(list, LAUNCH_COMBOS, useLaunchCombos, "launch_combos");
 
-            // Старый legacy ListItem "Режим HOME LED" удалён -- его полностью
-
-            // заменяют ползунки "СВЕЧЕНИЕ LED" ниже (Режим + Яркость).
-
-            // Здесь оставлен только setup путей для back-compat записи
-
-            // /config/ryazhahand-led/mode из ryz::led::save().
+            // Каталог для записи /config/ryazhahand-led/mode из ryz::led::save() (её читают старые сборки модуля).
 
             ensureDirExists("sdmc:/config/ryazhahand-led");
 
@@ -7134,9 +7082,9 @@ public:
 
                 // /config/ryazhahand/led.ini. Встроенный sysmodule сам
 
-                // сравнивает изменения конфигурации; sidecar trigger и
+                // сравнивает изменения конфигурации, других файлов-сигналов
 
-                // legacy mode/reset больше не используются.
+                // нет.
 
                 //
 
@@ -7152,7 +7100,7 @@ public:
 
                 // --- Режим (Откл / Постоянно / Пульсация / Плавный / При нажатии) ---
 
-                // OnPress теперь работает через applyHomeLedPatternForKeys --
+                // OnPress — через applyHomeLedPatternForKeys:
 
                 // короткий импульс на каждый зарегистрированный KEY_*.
 
@@ -7192,7 +7140,7 @@ public:
 
                 // ВАЖНО: setSimpleCallback ДО setProgress. Иначе StepTrackBarV2::setProgress
 
-                // уходит в legacy 0..100 ветку (m_simpleCallback == nullptr) и зажирает
+                // уходит в ветку 0..100 (m_simpleCallback == nullptr) и зажирает
 
                 // m_value 33-ками вместо 0..3, из-за чего ползунок визуально съезжает.
 
@@ -7584,7 +7532,7 @@ public:
 
             // ═══ УПРАВЛЕНИЕ ═══
 
-            // PR #309 backport: время удержания A для confirm-команд.
+            // Время удержания A для команд с подтверждением.
 
             // 500-5000 мс, шаг 500. ult::holdDurationMs читается на
 
@@ -7594,7 +7542,7 @@ public:
 
             {
 
-                // Default 4000 = 4 сек = старое захардкоженное значение.
+                // По умолчанию 4000 мс.
 
                 auto holdIt = ryazhahandSection.find("hold_duration");
 
@@ -7818,27 +7766,9 @@ public:
 
             usePageSwap = getBoolValue("page_swap", false); // FALSE_STR default
 
-            // Дубли убраны: OVERLAY_VERSIONS / PACKAGE_VERSIONS toggle'ы
+            // Версии в списках переключаются в Настройках темы (use*Versions); hide_overlay_versions /
 
-            // раньше показывались здесь (Настройки меню) И ниже в
-
-            // Настройках темы с одинаковыми labels. Юзер видел два
-
-            // одинаковых пункта с противоположными ini-ключами
-
-            // (hide_*_versions vs *_versions). Оставили только версии в
-
-            // Настройках темы (use*Versions) -- они и есть то, что
-
-            // пользователь обычно хочет включать/выключать.
-
-            // hideOverlayVersions / hidePackageVersions всё ещё доступны
-
-            // как ini-ключи hide_overlay_versions / hide_package_versions
-
-            // в /config/ryazhahand/config.ini -- кто пишет пакеты вручную
-
-            // может ими пользоваться, в UI они просто не маячат дублем.
+            // hide_package_versions — только ключи config.ini, без пункта в меню.
 
             hideOverlayVersions = getBoolValue("hide_overlay_versions", false);
 
@@ -7882,9 +7812,9 @@ public:
 
             // Стекло (libglass): кадр выводит видеочип, под меню и оверлеями — живой размытый кадр игры. Сила — ползунок:
 
-            // Выкл (как раньше, без видеочипа) · 1…8, по умолчанию 5 — прежний вид. На лету здесь и в панели sys-quick,
+            // Выкл (без видеочипа) · 1…8, по умолчанию 5. На лету здесь и в панели sys-quick,
 
-            // другие оверлеи прочтут glass_strength при запуске; glass_blur рядом — для прежних сборок.
+            // другие оверлеи прочтут glass_strength при запуске; glass_blur рядом — для сборок без glass_strength.
 
             useGlassBlur = getBoolValue("glass_blur", true); // TRUE_STR default
 
@@ -14182,11 +14112,7 @@ bool drawCommandsMenu(
 
                             case 'h':
 
-                                // PR #310 minimal: ;hold_seconds=N -- per-item override для
-
-                                // hold duration. Полная UI-сторона ещё не подключена, но
-
-                                // директиву парсим как комментарий, чтобы скрипты не падали.
+                                // ;hold_seconds=N из апстрима: без действия, но разбирается, чтобы скрипт не падал.
 
                                 if (commandName.compare(0, 14, ";hold_seconds=") == 0) {
 
@@ -14316,11 +14242,7 @@ bool drawCommandsMenu(
 
                             case 'a':
 
-                                // PR #310 minimal: ;accept=Текст подтверждения -- задаёт
-
-                                // label кнопки accept в warning-banner. Полный UI пока
-
-                                // не подключен, директива съедается без действия.
+                                // ;accept=Текст из апстрима (подпись кнопки предупреждения): без действия.
 
                                 if (commandName.compare(0, 8, ";accept=") == 0) {
 
@@ -14348,15 +14270,9 @@ bool drawCommandsMenu(
 
                             case 'w':
 
-                                // Минимальный backport PR #310 (warning-confirm): директивы
+                                // ;warning=, ;warning_on=, ;warning_off=, ;warning_color=, ;warning_icon= из апстрима:
 
-                                // ;warning=, ;warning_on=, ;warning_off=, ;warning_color=,
-
-                                // ;warning_icon= парсятся, чтобы пакетные скрипты с upstream
-
-                                // подсказками не выдавали ошибок. Полный inline-banner +
-
-                                // hold-A UI -- TODO #51. Сейчас просто съедаем директиву.
+                                // без действия, но разбираются, чтобы пакеты с ними не давали ошибок.
 
                                 if (commandName.compare(0, 9, ";warning=") == 0 ||
 
@@ -15974,7 +15890,7 @@ public:
 
         // curl-канал на 10-30 секунд -- из-за этого пользователь не
 
-        // может скачать ничего из своих пакетов. Сканирование теперь
+        // может скачать ничего из своих пакетов. Сканирование —
 
         // только по явному нажатию кнопки "Проверить сейчас" в
 
@@ -19971,8 +19887,6 @@ public:
             tsl::notification->showNow("  "+ ((!reloadingBoot) ? RYZHAND_HAS_STARTED : RYZHAND_HAS_RESTARTED));
 
         }
-
-        //settingsInitialized.exchange(true, acq_rel);
 
         // Default behavior - load main menu
 

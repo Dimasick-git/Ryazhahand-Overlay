@@ -191,7 +191,7 @@ bool save(const Settings& s) {
     fclose(f);
 
     // `led.ini` — единственный контракт между overlay и встроенным
-    // sysmodule. Sidecar-файлы `led.reload` и legacy `mode/reset` могли
+    // sysmodule. Отдельные файлы-сигналы `led.reload` и `mode/reset` могли
     // одновременно запускать несколько hidsys-команд и перезапускать Fade.
     // Sysmodule сам сравнивает содержимое INI, поэтому отдельный trigger не
     // нужен. Убираем stale-маркеры, оставшиеся от предыдущих сборок.

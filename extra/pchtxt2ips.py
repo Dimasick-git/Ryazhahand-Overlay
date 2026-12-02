@@ -1,6 +1,6 @@
 """
 File: pchtxt2ips.py
-Author: Dimasick-git
+Author: ppkantorski
 Description:
     This script converts a .pchtxt file to an .ips file. It reads the contents
     of the .pchtxt file, extracts the address-value pairs, and generates an .ips
@@ -13,7 +13,8 @@ Description:
     of the project's documentation and must remain intact.
     
 Licensed under CC-BY-NC-SA-4.0
-Copyright (c) 2024 Dimasick-git
+Copyright (c) 2024 ppkantorski
+Modifications (c) 2023-2026 Dimasick-git
 """
 
 import os

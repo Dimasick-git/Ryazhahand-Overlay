@@ -1,7 +1,7 @@
 #!/bin/bash
 ################################################################################
 # File: install.sh
-# Author: Dimasick-git
+# Author: ppkantorski
 # Description:
 # This script is part of the Ryazhahand-Overlay project and is responsible for
 # installing and configuring the necessary components of the project. It
@@ -18,7 +18,8 @@
 # For the latest updates and contributions, visit the project's GitHub repository.
 # (GitHub Repository: https://github.com/Dimasick-git/Ryazhahand-Overlay)
 #
-# Copyright (c) 2023 Dimasick-git
+# Copyright (c) 2023 ppkantorski
+# Modifications (c) 2023-2026 Dimasick-git
 # All rights reserved.
 ################################################################################
 

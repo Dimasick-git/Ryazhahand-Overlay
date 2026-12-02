@@ -1,6 +1,6 @@
 ##################################################################################
 # Makefile для Ryzhand Overlay
-# Автор: Dimasick-git
+# Автор: ppkantorski
 # Описание:
 #   Сборка homebrew-оверлея Ryzhand для Nintendo Switch на основе Tesla/libnx.
 #   Подробности и инструкции — см. README.md.
@@ -8,8 +8,8 @@
 #   GitHub: https://github.com/Dimasick-git/Ryazhahand-Overlay
 #
 # Лицензия GPLv2
-# Copyright (c) 2023-2026 Dimasick-git
-# Original work: (c) 2023-2024 ppkantorski (Ryazhahand-Overlay) — спасибо за основу.
+# Copyright (c) 2023-2026 ppkantorski
+# Modifications (c) 2023-2026 Dimasick-git
 ##################################################################################
 
 #---------------------------------------------------------------------------------

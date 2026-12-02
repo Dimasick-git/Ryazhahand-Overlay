@@ -17,4 +17,4 @@
 
 ## Лицензия
 
-Распространяется под лицензией CC-BY-4.0 (см. [`SUB_LICENSE`](../../SUB_LICENSE)). Copyright (c) 2023 Dimasick-git.
+Распространяется под лицензией CC-BY-4.0 (см. [`SUB_LICENSE`](../../SUB_LICENSE)). Copyright (c) 2023 ppkantorski. Modifications (c) 2023-2026 Dimasick-git.

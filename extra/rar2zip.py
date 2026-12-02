@@ -1,6 +1,6 @@
 """
 File: rar2zip.py
-Author: Dimasick-git
+Author: ppkantorski
 Description:
     This script converts .rar files to .zip files. It recursively searches a specified
     directory for .rar files, extracts their contents, and then compresses them into .zip
@@ -14,7 +14,8 @@ Description:
     of the project's documentation and must remain intact.
     
 Licensed under CC-BY-NC-SA-4.0
-Copyright (c) 2024 Dimasick-git
+Copyright (c) 2024 ppkantorski
+Modifications (c) 2023-2026 Dimasick-git
 """
 
 import os
