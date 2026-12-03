@@ -7864,11 +7864,15 @@ public:
 
             {
 
+                // Одна ручка на воду и песок: Выкл · вода 1/4 · 1/3 · 1/2 · песок 1/4 · 1/3 · 1/2. Ключи — water_level (сколько)
+
+                // и background_sand (песок вместо воды); прежние сборки песка не знают и нальют воду.
+
                 static std::vector<std::string> waterLabels;
 
-                if (waterLabels.empty()) waterLabels = { OFF, "1/4", "1/3", "1/2" };
+                if (waterLabels.empty()) waterLabels = { OFF, "1/4", "1/3", "1/2", "Песок 1/4", "Песок 1/3", "Песок 1/2" };
 
-                auto* waterBar = new tsl::elm::NamedStepTrackBarV2("Вода в фоне", "", waterLabels,
+                auto* waterBar = new tsl::elm::NamedStepTrackBarV2("Вода и песок в фоне", "", waterLabels,
 
                     nullptr, nullptr, {}, "", false, false);
 
@@ -7876,13 +7880,29 @@ public:
 
                     if (index < 0) return;
 
-                    tsl::water::setLevel(index);
+                    const bool sandOn = index > 3;
 
-                    setIniFileValue(RYZHAND_CONFIG_INI_PATH, RYZHAND_PROJECT_NAME, "water_level", ult::to_string(index));
+                    const int amount = sandOn ? index - 3 : index;
+
+                    tsl::water::setSand(sandOn);
+
+                    tsl::water::setLevel(amount);
+
+                    setIniFileValue(RYZHAND_CONFIG_INI_PATH, RYZHAND_PROJECT_NAME, "water_level", ult::to_string(amount));
+
+                    setIniFileValue(RYZHAND_CONFIG_INI_PATH, RYZHAND_PROJECT_NAME, "background_sand", sandOn ? TRUE_STR : FALSE_STR);
 
                 });
 
-                waterBar->setProgress(static_cast<u8>(tsl::water::level.load(std::memory_order_acquire)));
+                {
+
+                    const int amount = tsl::water::level.load(std::memory_order_acquire);
+
+                    const bool sandOn = tsl::water::sand.load(std::memory_order_acquire);
+
+                    waterBar->setProgress(static_cast<u8>(amount > 0 && sandOn ? amount + 3 : amount));
+
+                }
 
                 list->addItem(waterBar);
 
