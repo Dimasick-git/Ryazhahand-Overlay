@@ -150,3 +150,25 @@ bash scripts/package_sdout.sh out release/sdout.zip
 - Основной код оверлея распространяется под лицензией **GPL-2.0** ([`LICENSE`](LICENSE)).
 - Сисмодуль `Ryazha-LED` распространяется под лицензией **MIT** ([`extra/sysmodules/ryazha-led/LICENSE`](extra/sysmodules/ryazha-led/LICENSE); основан на проектах `liteswitch` от Zach van Welzen и `sys-notif-LED` от Xc987).
 - Автор проекта и доработок (Ryzhand, `Ryazha-LED`, аудиопаки, PNG-обои, читалка TXT, стекло `deko3d`) — **Dimasick-git**. В основе — открытый код **ppkantorski** и контрибьюторов (полные атрибуции — [`common/README.md`](common/README.md) и [`SUB_LICENSE`](SUB_LICENSE)).
+
+<!--RYAZHENKA-ECOSYSTEM-->
+
+## 🥛 Экосистема Ryazhenka
+
+[![Ryazhenka CFW](https://img.shields.io/badge/Ryazhenka-CFW-c55a2b?style=for-the-badge&logo=nintendoswitch&logoColor=white)](https://github.com/Dimasick-git/Ryzhenka)
+[![экосистема все проекты](https://img.shields.io/badge/%D1%8D%D0%BA%D0%BE%D1%81%D0%B8%D1%81%D1%82%D0%B5%D0%BC%D0%B0-%D0%B2%D1%81%D0%B5%20%D0%BF%D1%80%D0%BE%D0%B5%D0%BA%D1%82%D1%8B-3e6b48?style=for-the-badge&logo=github&logoColor=white)](https://github.com/Dimasick-git/Ryzhenka#-экосистема)
+[![Telegram сообщество](https://img.shields.io/badge/Telegram-%D1%81%D0%BE%D0%BE%D0%B1%D1%89%D0%B5%D1%81%D1%82%D0%B2%D0%BE-2CA5E0?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/Ryazhenkacfw)
+
+**Ryzhand Overlay** — часть **Ryazhenka CFW**, раздел «🧩 Оверлеи и библиотека».
+
+- **Использует:**
+  - [libryazhahand-deko](https://github.com/Dimasick-git/libryazhahand-deko)
+  - [nx-ovlloader](https://github.com/Dimasick-git/nx-ovlloader)
+- **Используется в:**
+  - [Switch Lite Rumble](https://github.com/Dimasick-git/Switch-lite-Rumble)
+  - [Ryazhenkabestcfw Tuner](https://github.com/Dimasick-git/Ryazhenkabestcfw-Tuner)
+- Карта связей и все проекты — в [хабе Ryzhenka](https://github.com/Dimasick-git/Ryzhenka#-экосистема).
+
+EN: part of the [Ryazhenka CFW](https://github.com/Dimasick-git/Ryzhenka) ecosystem for Nintendo Switch.
+
+<!--/RYAZHENKA-ECOSYSTEM-->
