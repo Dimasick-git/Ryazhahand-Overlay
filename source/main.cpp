@@ -7858,56 +7858,6 @@ public:
 
             }
 
-            // Вода в фоне: налита за интерфейсом окна, течёт при наклоне, плещется от тряски и пальца. Выключено по
-
-            // умолчанию; меняется на лету здесь и в панели sys-quick, другие оверлеи прочтут water_level при запуске.
-
-            {
-
-                // Одна ручка на воду и песок: Выкл · вода 1/4 · 1/3 · 1/2 · песок 1/4 · 1/3 · 1/2. Ключи — water_level (сколько)
-
-                // и background_sand (песок вместо воды); прежние сборки песка не знают и нальют воду.
-
-                static std::vector<std::string> waterLabels;
-
-                if (waterLabels.empty()) waterLabels = { OFF, "1/4", "1/3", "1/2", "Песок 1/4", "Песок 1/3", "Песок 1/2" };
-
-                auto* waterBar = new tsl::elm::NamedStepTrackBarV2("Вода и песок в фоне", "", waterLabels,
-
-                    nullptr, nullptr, {}, "", false, false);
-
-                waterBar->setSimpleCallback([](s16 /*value*/, s16 index) {
-
-                    if (index < 0) return;
-
-                    const bool sandOn = index > 3;
-
-                    const int amount = sandOn ? index - 3 : index;
-
-                    tsl::water::setSand(sandOn);
-
-                    tsl::water::setLevel(amount);
-
-                    setIniFileValue(RYZHAND_CONFIG_INI_PATH, RYZHAND_PROJECT_NAME, "water_level", ult::to_string(amount));
-
-                    setIniFileValue(RYZHAND_CONFIG_INI_PATH, RYZHAND_PROJECT_NAME, "background_sand", sandOn ? TRUE_STR : FALSE_STR);
-
-                });
-
-                {
-
-                    const int amount = tsl::water::level.load(std::memory_order_acquire);
-
-                    const bool sandOn = tsl::water::sand.load(std::memory_order_acquire);
-
-                    waterBar->setProgress(static_cast<u8>(amount > 0 && sandOn ? amount + 3 : amount));
-
-                }
-
-                list->addItem(waterBar);
-
-            }
-
         }
 
 
