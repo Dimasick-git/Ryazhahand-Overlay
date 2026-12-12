@@ -25,10 +25,10 @@ jobs:
     name: Сборка ovlmenu.ovl
     runs-on: ubuntu-latest
     container:
-      image: devkitpro/devkita64:20251231
+      image: devkitpro/devkita64@sha256:7ca6fb93e8f576a65bbfe07b537b67664a974e06eabe4e94359e3e026a0f0b0c   # тег 20251231
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7
         with:
           submodules: false
           fetch-depth: 1
@@ -52,22 +52,18 @@ jobs:
           echo "DEVKITPRO=$DEVKITPRO"
           aarch64-none-elf-gcc --version | head -1
 
-      # Образ devkitpro/devkita64:20251231 уже несёт нужные portlibs.
-      # Pacman оставлен на случай, когда CI поднимется на свежий image
-      # без какой-нибудь библиотеки -- но не должен валить весь job, если
-      # pkg.devkitpro.org вернёт 403 (rate-limit / временный outage).
-      - name: Дотянуть switch-* зависимости (best-effort)
-        continue-on-error: true
+      # libnx — та же, на которой меню собирается и проверяется на консоли (switchbrew/libnx master feebd026,
+      # v4.12.0-25): в образе она старее. Пакеты devkitPro не обновляются: portlibs — из закреплённого образа.
+      - name: libnx feebd026
         shell: bash
         run: |
-          (yes | sudo -E dkp-pacman -Syu --noconfirm) \
-            || (yes | dkp-pacman -Syu --noconfirm) \
-            || echo "::warning::pacman -Syu failed; will rely on image contents"
-          dkp-pacman -S --needed --noconfirm \
-            switch-curl switch-zlib switch-libpng \
-            switch-mbedtls switch-bzip2 switch-libjpeg-turbo \
-            switch-pkg-config switch-glm switch-libjson-c \
-            || echo "::warning::pacman -S failed; using whatever's in the image"
+          set -euo pipefail
+          export DEVKITPRO=/opt/devkitpro
+          git clone --quiet https://github.com/switchbrew/libnx.git /tmp/libnx
+          git -C /tmp/libnx checkout --quiet feebd026ca0f5dcc2119f46ad8e0d16ad3dd4973
+          make -C /tmp/libnx/nx -j"$(nproc)" >/tmp/libnx.log 2>&1 || { tail -n 80 /tmp/libnx.log; exit 1; }
+          make -C /tmp/libnx/nx install >>/tmp/libnx.log 2>&1 || { tail -n 80 /tmp/libnx.log; exit 1; }
+          echo "libnx $(git -C /tmp/libnx describe --tags)"
 
       - name: make
         shell: bash
@@ -107,7 +103,7 @@ jobs:
           ls -la artifacts/
 
       - name: Загрузить артефакт
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7
         with:
           name: ovlmenu-${{ github.sha }}
           path: artifacts/

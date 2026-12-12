@@ -4718,13 +4718,15 @@ private:
 
             : static_cast<tsl::elm::ToggleListItem*>(new tsl::elm::CompactToggleListItem(title, invertLogic ? !state : state, ON, OFF, isMini));
 
-        // Green when enabled, red when disabled.
+        // Цвет — по показанному положению переключателя. У ключей с обратной логикой (hide_*) оно противоположно
+
+        // значению в config.ini.
 
         {
 
-            const bool initialActualState = invertLogic ? !state : state;
+            const bool shown = invertLogic ? !state : state;
 
-            toggleListItem->setValueColor(initialActualState ? tsl::onTextColor : tsl::offTextColor);
+            toggleListItem->setValueColor(shown ? tsl::onTextColor : tsl::offTextColor);
 
         }
 
@@ -4736,7 +4738,11 @@ private:
 
             const bool actualState = invertLogic ? !newState : newState;
 
-            listItem->setValueColor(actualState ? tsl::onTextColor : tsl::offTextColor);
+            // Цвет — по показанному положению (newState), а не по значению в config.ini: у ключей hide_* они
+
+            // противоположны, и выключенный переключатель подсвечивался как включённый, а включённый гас.
+
+            listItem->setValueColor(newState ? tsl::onTextColor : tsl::offTextColor);
 
             setRyzhandConfig(iniKey, actualState ? TRUE_STR : FALSE_STR);
 

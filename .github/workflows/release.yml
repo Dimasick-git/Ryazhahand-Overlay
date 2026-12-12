@@ -29,10 +29,10 @@ jobs:
     container:
       # Пинимся на тот же образ, что и build.yml -- он проверенно собирает
       # проект. :latest мог подтянуть другой тулчейн и сломать релиз.
-      image: devkitpro/devkita64:20251231
+      image: devkitpro/devkita64@sha256:7ca6fb93e8f576a65bbfe07b537b67664a974e06eabe4e94359e3e026a0f0b0c   # тег 20251231
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7
         with:
           # При push-теге github.ref уже указывает на тег. При ручном запуске
           # собираем текущую выбранную ветку (обычно main), а input tag задаёт
@@ -82,20 +82,18 @@ jobs:
           apt-get update -qq
           apt-get install -y -qq zip unzip jq
 
-      # best-effort, как в build.yml: pkg.devkitpro.org может отдать 403
-      # (rate-limit), но образ уже несёт нужные portlibs -- не валим релиз.
-      - name: Дотянуть switch-* зависимости (best-effort)
-        continue-on-error: true
+      # libnx — та же, на которой меню собирается и проверяется на консоли (switchbrew/libnx master feebd026,
+      # v4.12.0-25): в образе она старее. Пакеты devkitPro не обновляются: portlibs — из закреплённого образа.
+      - name: libnx feebd026
         shell: bash
         run: |
-          (yes | sudo -E dkp-pacman -Syu --noconfirm) \
-            || (yes | dkp-pacman -Syu --noconfirm) \
-            || echo "::warning::pacman -Syu failed; will rely on image contents"
-          dkp-pacman -S --needed --noconfirm \
-            switch-curl switch-zlib switch-libpng \
-            switch-mbedtls switch-bzip2 switch-libjpeg-turbo \
-            switch-pkg-config switch-glm switch-libjson-c \
-            || echo "::warning::pacman -S failed; using whatever's in the image"
+          set -euo pipefail
+          export DEVKITPRO=/opt/devkitpro
+          git clone --quiet https://github.com/switchbrew/libnx.git /tmp/libnx
+          git -C /tmp/libnx checkout --quiet feebd026ca0f5dcc2119f46ad8e0d16ad3dd4973
+          make -C /tmp/libnx/nx -j"$(nproc)" >/tmp/libnx.log 2>&1 || { tail -n 80 /tmp/libnx.log; exit 1; }
+          make -C /tmp/libnx/nx install >>/tmp/libnx.log 2>&1 || { tail -n 80 /tmp/libnx.log; exit 1; }
+          echo "libnx $(git -C /tmp/libnx describe --tags)"
 
       - name: Сборка
         shell: bash
@@ -129,7 +127,7 @@ jobs:
           #      switch/.overlays/ovlmenu.ovl
           #      switch/Ryazhahand-Reload/Ryazhahand-Reload.nro     (reload-хелпер из nx-ovlloader, ребрендинг)
           #      atmosphere/contents/0100000000000ED1/              (Ryazha-LED sysmodule)
-          #      atmosphere/contents/420000000007E51A + E51B/       (nx-ovlloader v2.0.2)
+          #      atmosphere/contents/420000000007E51A + E51B/       (nx-ovlloader 2.0.4-deko3d)
           #      atmosphere/exefs_patches/audio_mastervolume/*.ips  (master vol патчи)
           #      config/ryazhahand/lang/*.json
           #      config/ryazhahand/sounds/default.zip          (звуковой пак для выбора в UI)
@@ -217,7 +215,7 @@ jobs:
 
       - name: Создать GitHub Release
         if: steps.existing_release.outputs.exists == 'false'
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60   # v3
         with:
           tag_name: ${{ steps.tag.outputs.tag }}
           name: "Ryzhand Overlay ${{ steps.tag.outputs.tag }}"

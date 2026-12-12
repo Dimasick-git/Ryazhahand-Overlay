@@ -115,9 +115,7 @@ done
 echo "[bundle] + audio_mastervolume IPS-патчи: $(ls "$UPSTREAM/common/audio_mastervolume"/*.ips 2>/dev/null | wc -l)"
 
 # nx-ovlloader -- собирается из нашего submodule vendor/nx-ovlloader/
-# (форк ppkantorski/nx-ovlloader с auto-sync). Раньше качали release
-# zip из ppkantorski/nx-ovlloader/releases/latest напрямую -- теперь
-# контролируем версию через submodule pin.
+# (форк ppkantorski/nx-ovlloader): версию задаёт закреплённый коммит подмодуля.
 NXOVL="$ROOT/vendor/nx-ovlloader"
 if [ "${UPSTREAM_SKIP_FETCH:-0}" = "1" ]; then
     echo "[bundle] UPSTREAM_SKIP_FETCH=1 -- nx-ovlloader не собирается"
@@ -165,28 +163,10 @@ elif [ -d "$NXOVL/source" ]; then
     rm -rf "$NXOVL_BUILD"
     echo "[bundle] + nx-ovlloader (built from submodule)"
 else
-    # Fallback: submodule не инициализирован -- качаем upstream release zip.
-    # Происходит когда юзер клонировал без --recursive.
-    echo "[bundle] vendor/nx-ovlloader пуст -- fallback на upstream release"
-    NXOVL_TMP="$(mktemp -d)"
-    NXOVL_URL="https://github.com/Dimasick-git/nx-ovlloader/releases/latest/download/nx-ovlloader.zip"
-    NXOVL_FALLBACK="https://github.com/ppkantorski/nx-ovlloader/releases/latest/download/nx-ovlloader.zip"
-    if command -v curl >/dev/null && (curl -sSL --fail "$NXOVL_URL" -o "$NXOVL_TMP/nxovl.zip" || curl -sSL --fail "$NXOVL_FALLBACK" -o "$NXOVL_TMP/nxovl.zip"); then
-        (cd "$NXOVL_TMP" && unzip -q nxovl.zip)
-        if [ -d "$NXOVL_TMP/atmosphere/contents" ]; then
-            mkdir -p "$OUT/atmosphere/contents"
-            cp -r "$NXOVL_TMP/atmosphere/contents"/420000000007E51A "$OUT/atmosphere/contents/" 2>/dev/null || true
-            cp -r "$NXOVL_TMP/atmosphere/contents"/420000000007E51B "$OUT/atmosphere/contents/" 2>/dev/null || true
-        fi
-        if [ -d "$NXOVL_TMP/switch" ]; then
-            mkdir -p "$OUT/switch"
-            cp -r "$NXOVL_TMP/switch"/. "$OUT/switch/"
-        fi
-        echo "[bundle] + nx-ovlloader (via release zip fallback)"
-    else
-        echo "[bundle] WARN: не удалось скачать nx-ovlloader fallback."
-    fi
-    rm -rf "$NXOVL_TMP"
+    # Подмодуль не инициализирован: релиз собирается только из закреплённого загрузчика, без скачивания
+    # «последнего» релиза.
+    echo "[bundle] ERROR: vendor/nx-ovlloader пуст -- git submodule update --init --recursive" >&2
+    exit 1
 fi
 
 echo "[bundle] done -> $OUT"
