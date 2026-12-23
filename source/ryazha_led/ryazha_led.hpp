@@ -60,8 +60,4 @@ Settings load();
 // изменение значений; отдельный sync-файл не создаётся.
 bool save(const Settings& s);
 
-// Строковые названия режимов и целей для UI.
-const char* modeName(Mode m);
-const char* targetName(Target t);
-
 } // namespace ryz::led

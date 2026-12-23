@@ -206,26 +206,4 @@ bool save(const Settings& s) {
     return true;
 }
 
-const char* modeName(Mode m) {
-    switch (m) {
-        case Mode::Off:     return "Выкл";
-        case Mode::Solid:   return "Постоянно";
-        case Mode::Pulse:   return "Пульсация";
-        case Mode::Fade:    return "Плавный";
-        case Mode::OnPress: return "При нажатии";
-    }
-    return "Выкл";
-}
-
-const char* targetName(Target t) {
-    switch (t) {
-        case Target::Auto:       return "Авто";
-        case Target::HomeButton: return "Кнопка HOME";
-        case Target::JoyConL:    return "Joy-Con (левый)";
-        case Target::JoyConR:    return "Joy-Con (правый)";
-        case Target::LiteAll:    return "Lite — все";
-    }
-    return "Авто";
-}
-
 } // namespace ryz::led

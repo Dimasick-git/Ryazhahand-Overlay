@@ -102,8 +102,6 @@ using namespace ult;
 
 static bool g_hidsysReady = false;
 
-static bool g_hidsysInitNotified = false;
-
 // homeLedEnabled = false по умолчанию: фича "мигать HOME LED на каждое
 
 // нажатие" агрессивно дёргает hidsysSetNotificationLedPattern, что
@@ -112,173 +110,15 @@ static bool g_hidsysInitNotified = false;
 
 static bool homeLedEnabled = false;
 
-// По умолчанию сканер выключен — он делает синхронные HTTPS-запросы к GitHub
-
-// и в фоновом режиме блокировал curl-канал, из-за чего загрузки пакетов виснут.
-
-// Включается явно пользователем в Настройки → Сканер обновлений.
-
-static bool enableUpdateScanner = false;
-
 static bool g_mainMenuRevealPlayed = false;
 
 static bool transitionEffectEnabled = true;
 
-enum class UpdateScanState {
-
-    Idle,
-
-    Downloading,
-
-    Done
-
-};
-
-// Состояние сканера: atomic (читается рендером, пишется шагами скана на
-
-// том же UI-потоке -- atomic оставлен для единообразных load/store).
-
-static std::atomic<UpdateScanState> g_updateScanState{UpdateScanState::Idle};
-
-static std::vector<std::tuple<std::string, std::string, std::string>> g_updateTargets; // repo, displayName, localVersion
-
-static size_t g_updateTargetIndex = 0;
-
-static std::vector<std::string> g_updatesFound;
-
-static bool g_updateAnyDownloadSuccess = false;
-
-static std::vector<std::string> g_updateSectionLines;
-
-static std::vector<std::string> g_updateInfoLines;
-
-static bool g_updateScanArmedForPackages = false;
-
-static bool g_socketReadyForHttp = false;
-
-static inline std::string trimCopy(std::string s);
-
-static inline std::string normalizeVersionForCompare(const std::string& v);
-
-static void ensureUpdateInfoVectorsInitialized();
-
-static bool ensureSocketReady() {
-
-    if (g_socketReadyForHttp) return true;
-
-    const Result rc = socketInitializeDefault();
-
-    if (R_FAILED(rc)) return false;
-
-    g_socketReadyForHttp = true;
-
-    return true;
-
-}
-
-static inline std::string trimCopy(std::string s) {
-
-    while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n')) s.erase(s.begin());
-
-    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n')) s.pop_back();
-
-    return s;
-
-}
-
-static inline std::string normalizeVersionForCompare(const std::string& v) {
-
-    std::string s = trimCopy(v);
-
-    if (cleanVersionLabels) s = cleanVersionLabel(s);
-
-    s = trimCopy(s);
-
-    if (!s.empty() && (s.front() == 'v' || s.front() == 'V')) s.erase(s.begin());
-
-    s = trimCopy(s);
-
-    return s;
-
-}
-
-static void ensureUpdateInfoMinLines(size_t minLines) {
-
-    ensureUpdateInfoVectorsInitialized();
-
-    if (minLines < 1) minLines = 1;
-
-    if (g_updateSectionLines.size() < minLines) g_updateSectionLines.resize(minLines, "");
-
-    if (g_updateInfoLines.size() < minLines) g_updateInfoLines.resize(minLines, "");
-
-}
-
-// Implemented below (after lastRunningInterpreter declaration) so we can safely
-
-// hook into the normal interpreter lifecycle and not break sound/UI.
-
-static std::string normalizeId(const std::string& s);
-
-static std::string repoFromOverlayFilename(const std::string& fileName);
-
-static std::string repoFromGitHubApiUrl(const std::string& url);
-
-static std::unordered_map<std::string, std::string> loadEasyInstallerOverlayRepoMap();
-
-static void ensureUpdateInfoVectorsInitialized();
-
-static void ensureUpdateInfoMinLines(size_t minLines);
-
-static void setUpdateInfoText(const std::string& text);
-
-static void startOverlayUpdateScan();
-
-static std::string buildUpdatesResultText();
-
-static void tickOverlayUpdateScan();
-
-static void notifyOnce(const std::string &msg, bool &flag) {
-
-    if (flag) return;
-
-    flag = true;
-
-    if (tsl::notification) {
-
-        tsl::notification->showNow(msg);
-
-    }
-
-}
-
 static bool ensureHidsysReady() {
 
-    if (g_hidsysReady) return true;
+    if (!g_hidsysReady) g_hidsysReady = R_SUCCEEDED(hidsysInitialize());
 
-    const Result rc = hidsysInitialize();
-
-    if (R_FAILED(rc)) {
-
-        notifyOnce("Не удалось инициализировать hid:sys", g_hidsysInitNotified);
-
-        return false;
-
-    }
-
-    g_hidsysReady = true;
-
-    return true;
-
-}
-
-static inline void ensureDirExists(const std::string& path) {
-
-    if (!isDirectory(path)) {
-
-        createDirectory(path);
-
-    }
+    return g_hidsysReady;
 
 }
 
@@ -1470,7 +1310,11 @@ static std::string repoFromOverlayFilename(const std::string& fileName) {
 
     // Explicit filename-based mapping for known Dimasick-git overlays
 
-    if (norm.find("sys-clk") != std::string::npos || norm.find("sysclk") != std::string::npos) return "Sys-clk";
+    if (norm.find("sys-clk") != std::string::npos || norm.find("sysclk") != std::string::npos ||
+
+        norm.find("ryazha-clk") != std::string::npos) return "Sys-clk";
+
+    if (norm.find("reversenx") != std::string::npos) return "ReverseNX-RT";
 
     if (norm.find("ryazha") != std::string::npos && norm.find("status") != std::string::npos && norm.find("monitor") != std::string::npos) return "Ryazha-Status-Monitor";
 
@@ -1486,317 +1330,229 @@ static std::string repoFromOverlayFilename(const std::string& fileName) {
 
 }
 
-static std::string extractLatestTagFromGitHubReleasesJson(const std::string& jsonPath) {
+// «v3.5.3-sys-quick» → «3.5.3»: приставка и хвост после дефиса в сравнении версий не участвуют.
 
-    // GitHub endpoints used here return either:
+static std::string_view versionCore(std::string_view version) {
 
-    // - an array of releases: [ { tag_name: "vX.Y.Z" , ... }, ... ]
+    const size_t start = version.find_first_of("0123456789");
 
-    // - or an object (some endpoints): { tag_name: "vX.Y.Z", ... }
+    if (start == std::string_view::npos) return {};
 
-    std::unique_ptr<json_t, JsonDeleter> root(readJsonFromFile(jsonPath), JsonDeleter());
+    version.remove_prefix(start);
 
-    if (!root) return "";
+    return version.substr(0, version.find_first_not_of("0123456789."));
 
-    cJSON* node = reinterpret_cast<cJSON*>(root.get());
+}
 
-    if (cJSON_IsArray(node)) {
+// Поразрядно: 3.10 новее 3.9, а «3.5.3» и «3.5.3-sys-quick» — одно и то же.
 
-        node = cJSON_GetArrayItem(node, 0);
+static bool isNewerVersion(std::string_view version, std::string_view than) {
+
+    const auto takeNumber = [](std::string_view& s) {
+
+        u32 n = 0;
+
+        for (; !s.empty() && s.front() != '.'; s.remove_prefix(1)) n = n * 10 + static_cast<u32>(s.front() - '0');
+
+        if (!s.empty()) s.remove_prefix(1);
+
+        return n;
+
+    };
+
+    version = versionCore(version);
+
+    than = versionCore(than);
+
+    while (!version.empty() || !than.empty()) {
+
+        const u32 a = takeNumber(version), b = takeNumber(than);
+
+        if (a != b) return a > b;
 
     }
 
-    if (!node || !cJSON_IsObject(node)) return "";
-
-    return getStringFromJson(reinterpret_cast<json_t*>(node), "tag_name");
+    return false;
 
 }
 
-static void ensureUpdateInfoVectorsInitialized() {
+// «Проверить обновления» (настройки → «Функции»): установленные оверлеи против их последних выпусков на GitHub.
 
-    if (!g_updateSectionLines.empty() || !g_updateInfoLines.empty()) return;
+// Всё на главном потоке, по одному репозиторию за кадр: с сетевым потоком меню падало, а между запросами экран живой.
 
-    g_updateSectionLines = {""};
+// Живёт вместе со страницей: ушли с неё — проверка оборвалась.
 
-    g_updateInfoLines = {""};
+class UpdateCheck {
 
-}
+public:
 
-static void setUpdateInfoText(const std::string& text) {
+    void attach(tsl::elm::ListItem* item, tsl::elm::CompactDescription* result) {
 
-    ensureUpdateInfoVectorsInitialized();
+        m_item = item;
 
-    // A status message is stored as one logical entry; drawTable performs
+        m_result = result;
 
-    // wrapping and explicit-newline expansion itself. Keeping eight backing
+    }
 
-    // entries here produced seven empty rows and a giant blank card.
+    void start() {
 
-    g_updateSectionLines.resize(1);
+        if (m_running) return;
 
-    g_updateInfoLines.resize(1);
+        m_targets.clear();
 
-    // Render the updates text in the left column (section) so wrapping always produces lines.
+        m_found.clear();
 
-    g_updateSectionLines[0] = text;
+        m_next = m_checked = 0;
 
-    if (!g_updateInfoLines.empty()) g_updateInfoLines[0].clear();
+        m_failedInRow = 0;
 
-}
+        if (!ult::hasInternetAccess()) return finish(NO_INTERNET);
 
-// Кооперативный скан обновлений: БЕЗ фоновых потоков. Раньше тело уходило в
+        collectTargets();
 
-// libnx-поток с curl -- это роняло Tesla-меню (оверлей не рассчитан на
+        m_running = true;
 
-// сетевой фон-поток). Теперь всё на главном потоке: setup (без сети) + шаги
+        showProgress();
 
-// по ОДНОМУ репозиторию за кадр (tickOverlayUpdateScan из handleInput).
+    }
 
-// UI не зависает на 10-30с -- максимум один download (~0.5с) на кадр, между
+    // Один шаг — один репозиторий; зовётся каждый кадр.
 
-// ними экран перерисовывается и можно выйти.
+    void step() {
 
-static size_t g_updateJsonDownloaded = 0;
+        if (!m_running) return;
 
-static size_t g_updateTagParsed = 0;
+        const Target& target = m_targets[m_next++];
 
-// Собрать список целей (overlay -> repo). Только диск/парсинг, без сети.
+        const std::string tag = latestTag(target.repo);
 
-static void updateScanSetup() {
+        if (versionCore(tag).empty()) {
 
-    g_updateTargets.clear();
+            // Само меню в списке первое, и выпуски у него есть: не ответили про него — не ответят и про остальных.
 
-    g_updatesFound.clear();
+            if (m_checked == 0) return finish(GITHUB_NO_ANSWER);
 
-    g_updateTargetIndex = 0;
+            ++m_failedInRow;
 
-    g_updateAnyDownloadSuccess = false;
+        } else {
 
-    g_updateJsonDownloaded = 0;
+            ++m_checked;
 
-    g_updateTagParsed = 0;
+            m_failedInRow = 0;
 
-    const auto easyMap = loadEasyInstallerOverlayRepoMap();
+            if (isNewerVersion(tag, target.version)) {
 
-    const std::vector<std::string> overlayFiles = getFilesListByWildcards(OVERLAY_PATH + "*.ovl");
+                if (!m_found.empty()) m_found += '\n';
 
-    for (const auto& fullPath : overlayFiles) {
-
-        const std::string fileName = getNameFromPath(fullPath);
-
-        if (fileName.empty() || fileName.front() == '.') continue;
-
-        const auto [res, ovlName, ovlVer, usingLibRyzhand, supportsAMS110] = getOverlayInfo(OVERLAY_PATH + fileName);
-
-        if (res != ResultSuccess) continue;
-
-        std::string repo;
-
-        if (!easyMap.empty()) {
-
-            const std::string keyName = normalizeId(ovlName);
-
-            auto it = easyMap.find(keyName);
-
-            if (it != easyMap.end()) repo = it->second;
-
-            if (repo.empty()) {
-
-                const std::string keyFile = normalizeId(fileName);
-
-                it = easyMap.find(keyFile);
-
-                if (it != easyMap.end()) repo = it->second;
+                m_found += target.name + "  " + std::string(versionCore(target.version)) + " → " + std::string(versionCore(tag));
 
             }
 
         }
 
-        if (repo.empty()) repo = repoFromOverlayFilename(fileName);
+        // Каждый запрос без ответа держит экран до четырёх секунд: после второго подряд дальше не ждём.
 
-        if (repo.empty()) continue;
+        if (m_next < m_targets.size() && m_failedInRow < 2) return showProgress();
 
-        std::string localVersion = (fileName == "ovlmenu.ovl") ? std::string(APP_VERSION) : getFirstLongEntry(ovlVer);
+        std::string text = m_found.empty() ? NO_UPDATES : m_found;
 
-        if (cleanVersionLabels) localVersion = cleanVersionLabel(localVersion);
+        if (m_checked < m_targets.size()) text += "\n" + NOT_CHECKED + ": " + ult::to_string(m_targets.size() - m_checked);
 
-        g_updateTargets.emplace_back(repo, ovlName, localVersion);
-
-    }
-
-}
-
-// Финал: собрать текст результата, освободить буферы, state = Done.
-
-static void updateScanFinish() {
-
-    if (g_updateJsonDownloaded == 0) {
-
-        setUpdateInfoText("Не удалось скачать данные GitHub");
-
-    } else {
-
-        std::string result = buildUpdatesResultText();
-
-        const size_t total = g_updateTargets.size();
-
-        const size_t notChecked = (total > g_updateTagParsed) ? (total - g_updateTagParsed) : 0;
-
-        if (notChecked > 0) result += "\nНе проверено: " + std::to_string(notChecked);
-
-        setUpdateInfoText(result);
+        finish(text);
 
     }
 
-    g_updateScanState.store(UpdateScanState::Done);
 
-    g_updateTargets.clear();   g_updateTargets.shrink_to_fit();
 
-    g_updatesFound.clear();    g_updatesFound.shrink_to_fit();
+private:
 
-}
+    struct Target { std::string repo, name, version; };
 
-// Один шаг: ОДИН репозиторий (одна сетевая загрузка). Зовётся каждый кадр.
 
-static void updateScanStep() {
 
-    if (g_updateScanState.load() != UpdateScanState::Downloading) return;
+    void collectTargets() {
 
-    if (g_updateTargetIndex >= g_updateTargets.size()) { updateScanFinish(); return; }
+        m_targets.push_back({"Ryazhahand-Overlay", CAPITAL_RYZHAND_PROJECT_NAME, APP_VERSION});
 
-    const auto& [repo, displayName, localVersionRaw] = g_updateTargets[g_updateTargetIndex];
+        const auto easyMap = loadEasyInstallerOverlayRepoMap();
 
-    const std::string jsonPath  = DOWNLOADS_PATH + "gh_" + repo + ".json";
+        for (const auto& path : getFilesListByWildcards(OVERLAY_PATH + "*.ovl")) {
 
-    const std::string urlLatest = "https://api.github.com/repos/Dimasick-git/" + repo + "/releases/latest";
+            const std::string fileName = getNameFromPath(path);
 
-    const std::string urlList   = "https://api.github.com/repos/Dimasick-git/" + repo + "/releases?per_page=1";
+            if (fileName.empty() || fileName.front() == '.' || fileName == "ovlmenu.ovl") continue;
 
-    deleteFileOrDirectory(jsonPath);
+            const auto [res, name, version, usingLibRyzhand, supportsAMS110] = getOverlayInfo(OVERLAY_PATH + fileName);
 
-    bool ok = downloadFile(urlLatest, jsonPath, true);
+            if (res != ResultSuccess || versionCore(version).empty()) continue;
 
-    if (!ok) { deleteFileOrDirectory(jsonPath); ok = downloadFile(urlList, jsonPath, true); }
+            std::string repo;
 
-    if (ok && isFile(jsonPath)) {
+            for (const auto& key : {normalizeId(name), normalizeId(fileName)}) {
 
-        ++g_updateJsonDownloaded;
+                const auto it = easyMap.find(key);
 
-        std::string tag = extractLatestTagFromGitHubReleasesJson(jsonPath);
+                if (it != easyMap.end()) { repo = it->second; break; }
 
-        if (!tag.empty()) {
+            }
 
-            ++g_updateTagParsed;
+            if (repo.empty()) repo = repoFromOverlayFilename(fileName);
 
-            g_updateAnyDownloadSuccess = true;
-
-            const std::string localVersion = normalizeVersionForCompare(localVersionRaw);
-
-            tag = normalizeVersionForCompare(tag);
-
-            if (!localVersion.empty() && !tag.empty() && localVersion != tag)
-
-                g_updatesFound.push_back(displayName + " | " + localVersion + " -> " + tag);
+            if (!repo.empty()) m_targets.push_back({repo, name, getFirstLongEntry(version)});
 
         }
 
     }
 
-    ++g_updateTargetIndex;
+    static std::string latestTag(const std::string& repo) {
 
-    setUpdateInfoText("Сканирую... " + std::to_string(g_updateTargetIndex) + "/" +
+        const std::string path = DOWNLOADS_PATH + "release.json";
 
-                      std::to_string(g_updateTargets.size()));
+        std::string tag;
 
-    if (g_updateTargetIndex >= g_updateTargets.size()) updateScanFinish();
+        if (downloadFile("https://api.github.com/repos/Dimasick-git/" + repo + "/releases/latest", path, false, true)) {
 
-}
+            const std::unique_ptr<json_t, JsonDeleter> root(readJsonFromFile(path), JsonDeleter());
 
-// Запуск: только setup (без сети) + state = Downloading. Сам скан тикается
+            if (root) tag = getStringFromJson(root.get(), "tag_name");
 
-// покадрово из handleInput -- UI остаётся живым.
+        }
 
-static void startOverlayUpdateScan() {
+        deleteFileOrDirectory(path);
 
-    if (g_updateScanState.load() == UpdateScanState::Downloading) return; // уже идёт
-
-    if (!ensureSocketReady()) {
-
-        setUpdateInfoText("Не удалось инициализировать интернет");
-
-        g_updateScanState.store(UpdateScanState::Done);
-
-        return;
+        return tag;
 
     }
 
-    updateScanSetup();
+    void showProgress() { m_item->setValue(ult::to_string(m_next) + "/" + ult::to_string(m_targets.size())); }
 
-    if (g_updateTargets.empty()) {
+    void finish(const std::string& text) {
 
-        setUpdateInfoText("Нет поддерживаемых оверлеев для проверки");
+        m_running = false;
 
-        g_updateScanState.store(UpdateScanState::Done);
+        m_item->setValue(m_checked && m_checked == m_targets.size() ? CHECKMARK_SYMBOL : "");
 
-        return;
-
-    }
-
-    setUpdateInfoText("Сканирую... 0/" + std::to_string(g_updateTargets.size()));
-
-    g_updateScanState.store(UpdateScanState::Downloading);
-
-}
-
-static std::string buildUpdatesResultText() {
-
-    if (g_updatesFound.empty()) return "Все обновлено";
-
-    static constexpr char kHeader[] = "Нужно обновить:\n";
-
-    static constexpr size_t kHeaderLen = sizeof(kHeader) - 1;
-
-    // Резервируем место под весь текст одним allocation'ом -- избегаем
-
-    // 6 потенциальных realloc'ов внутри std::string::operator+=.
-
-    size_t cap = kHeaderLen;
-
-    const size_t n = std::min<size_t>(g_updatesFound.size(), 6);
-
-    for (size_t i = 0; i < n; ++i) cap += g_updatesFound[i].size() + 1;
-
-    if (g_updatesFound.size() > 6) cap += 4;  // "\n..."
-
-    std::string out;
-
-    out.reserve(cap);
-
-    out.append(kHeader, kHeaderLen);
-
-    for (size_t i = 0; i < n; ++i) {
-
-        out.append(g_updatesFound[i]);
-
-        if (i + 1 < n) out.push_back('\n');
+        m_result->setText(text);
 
     }
 
-    if (g_updatesFound.size() > 6) out.append("\n...", 4);
 
-    return out;
 
-}
+    tsl::elm::ListItem* m_item = nullptr;
 
-static void tickOverlayUpdateScan() {
+    tsl::elm::CompactDescription* m_result = nullptr;
 
-    // Покадровый прогресс скана: один репозиторий за вызов. No-op, если
+    std::vector<Target> m_targets;
 
-    // скан не запущен (state != Downloading).
+    std::string m_found;         // «Fizeau  2.9.4 → 2.9.5», по строке на оверлей
 
-    updateScanStep();
+    size_t m_next = 0, m_checked = 0;
 
-}
+    u32 m_failedInRow = 0;
+
+    bool m_running = false;
+
+};
 
 
 
@@ -1975,26 +1731,6 @@ std::string getValueOrDefault(const Map& data, const std::string& key, const std
 [[gnu::noinline]] inline void clearMemory() {
 
     selectedFooterDict = {};
-
-    // shrink_to_fit на промежуточных scan-буферах. clear() сам по себе
-
-    // не отдаёт capacity обратно malloc'у -- shrink_to_fit отдаёт.
-
-    // g_updateSectionLines/g_updateInfoLines НЕ трогаем: это persistent
-
-    // UI-state с текстом, который сейчас показывается в "Обновлениях".
-
-    // g_updateTargets/g_updatesFound трогаем ТОЛЬКО когда скан НЕ идёт --
-
-    // иначе updateScanStep() вылетит за границы массива.
-
-    if (g_updateScanState.load() != UpdateScanState::Downloading) {
-
-        g_updateTargets.clear();   g_updateTargets.shrink_to_fit();
-
-        g_updatesFound.clear();    g_updatesFound.shrink_to_fit();
-
-    }
 
     clearIniMutexCache();
 
@@ -2612,7 +2348,7 @@ private:
 
         if (!f) {
 
-            errorMsg = "Не удалось открыть файл";
+            errorMsg = FAILED_TO_OPEN;
 
             return;
 
@@ -2628,7 +2364,7 @@ private:
 
             std::fclose(f);
 
-            errorMsg = "Файл пуст";
+            errorMsg = FILE_IS_EMPTY;
 
             return;
 
@@ -2706,7 +2442,7 @@ private:
 
         if (logicalLines.empty()) {
 
-            errorMsg = "Файл пуст";
+            errorMsg = FILE_IS_EMPTY;
 
         }
 
@@ -2960,23 +2696,21 @@ public:
 
                     }
 
-                    // Footer: текущая позиция + подсказки.
+                    // Низ: что делают кнопки — слева, страница — справа. На последних строках — последняя страница.
 
-                    char footer[160];
+                    const size_t pages = (total + pageSize - 1) / pageSize;
 
-                    const size_t curPage = pageSize ? (currentLine / pageSize) + 1 : 1;
+                    const size_t page = endLine >= total ? pages : currentLine / pageSize + 1;
 
-                    const size_t totPages = pageSize ? ((total + pageSize - 1) / pageSize) : 1;
+                    const std::string position = ult::to_string(page) + "/" + ult::to_string(pages);
 
-                    std::snprintf(footer, sizeof(footer),
+                    const tsl::Color footerColor(0xB, 0xB, 0xB, 0xF);
 
-                                  "стр %zu/%zu  D-Pad: строка  L/R: страница  ZL/ZR: пол-стр  X: шрифт %dpx  B: выход",
+                    renderer->drawString(TXT_READER_HINT, false, textX, y + h - 8, 14, footerColor);
 
-                                  curPage, totPages, fontSize);
+                    renderer->drawString(position, false, textX + textW - renderer->getTextDimensions(position, false, 14).first,
 
-                    renderer->drawString(footer, false, textX, y + h - 8, 14,
-
-                                         tsl::Color(0xB, 0xB, 0xB, 0xF));
+                                         y + h - 8, 14, footerColor);
 
                 });
 
@@ -3280,7 +3014,7 @@ static u64 homeOnExitNs = 0;                        // HOME hold to press on exi
 
         if (tsl::notification)
 
-            tsl::notification->showNow(NOTIFY_HEADER + NO_CONTROLLER_SLOT, 23);
+            tsl::notification->showNow(tsl::NotificationKind::Warning, NOTIFY_HEADER + NO_CONTROLLER_SLOT, 23);
 
         return true;
 
@@ -3728,327 +3462,7 @@ private:
 
 class MainMenu;
 
-class TextColorPickerGui : public tsl::Gui {
-
-private:
-
-    tsl::elm::CustomDrawer* m_drawer = nullptr;
-
-    int m_channel = 0; // 0=R,1=G,2=B
-
-    u8 m_r = 255;
-
-    u8 m_g = 255;
-
-    u8 m_b = 255;
-
-    static inline u8 clampU8(int v) {
-
-        if (v < 0) return 0;
-
-        if (v > 255) return 255;
-
-        return static_cast<u8>(v);
-
-    }
-
-    static inline u8 hexNibble(char c) {
-
-        if (c >= '0' && c <= '9') return static_cast<u8>(c - '0');
-
-        if (c >= 'a' && c <= 'f') return static_cast<u8>(10 + (c - 'a'));
-
-        if (c >= 'A' && c <= 'F') return static_cast<u8>(10 + (c - 'A'));
-
-        return 0;
-
-    }
-
-    static inline u8 parseByte(const std::string& s, size_t off) {
-
-        if (off + 1 >= s.size()) return 0;
-
-        return static_cast<u8>((hexNibble(s[off]) << 4) | hexNibble(s[off + 1]));
-
-    }
-
-    static inline tsl::Color rgb888To444(u8 r, u8 g, u8 b, u8 a = 0xF) {
-
-        return tsl::Color(static_cast<u8>(r >> 4), static_cast<u8>(g >> 4), static_cast<u8>(b >> 4), a);
-
-    }
-
-    static inline std::string byteToHex2(u8 v) {
-
-        static const char* kHex = "0123456789ABCDEF";
-
-        std::string out;
-
-        out.resize(2);
-
-        out[0] = kHex[(v >> 4) & 0xF];
-
-        out[1] = kHex[v & 0xF];
-
-        return out;
-
-    }
-
-    std::string currentHex() const {
-
-        return byteToHex2(m_r) + byteToHex2(m_g) + byteToHex2(m_b);
-
-    }
-
-    void requestRedraw() {
-
-        if (m_drawer) {
-
-            m_drawer->invalidate();
-
-        }
-
-    }
-
-    void loadFromIni() {
-
-        std::string currentTextColor = parseValueFromIniSection(THEME_CONFIG_INI_PATH, "theme", "text_color");
-
-        if (currentTextColor.empty()) currentTextColor = "#FFFFFF";
-
-        if (!currentTextColor.empty() && currentTextColor[0] == '#') currentTextColor = currentTextColor.substr(1);
-
-        if (currentTextColor.size() != 6) currentTextColor = "FFFFFF";
-
-        m_r = parseByte(currentTextColor, 0);
-
-        m_g = parseByte(currentTextColor, 2);
-
-        m_b = parseByte(currentTextColor, 4);
-
-    }
-
-    void saveToIni() {
-
-        const std::string hex = currentHex();
-
-        setIniFileValue(THEME_CONFIG_INI_PATH, "theme", "text_color", hex);
-
-        const std::vector<std::string> relatedTextColors = {
-
-            "overlay_text_color",
-
-            "package_text_color",
-
-            "header_text_color",
-
-            "notification_text_color",
-
-            "bottom_text_color",
-
-            "info_text_color",
-
-            "default_overlay_color",
-
-            "default_package_color"
-
-        };
-
-        for (const auto& colorKey : relatedTextColors) {
-
-            std::string currentColor = parseValueFromIniSection(THEME_CONFIG_INI_PATH, "theme", colorKey);
-
-            std::string normalizedCurrent = currentColor;
-
-            if (!normalizedCurrent.empty() && normalizedCurrent[0] == '#') {
-
-                normalizedCurrent = normalizedCurrent.substr(1);
-
-            }
-
-            std::transform(normalizedCurrent.begin(), normalizedCurrent.end(), normalizedCurrent.begin(), ::toupper);
-
-            if (colorKey == "overlay_text_color" || colorKey == "package_text_color") {
-
-                setIniFileValue(THEME_CONFIG_INI_PATH, "theme", colorKey, hex);
-
-            } else if (currentColor.empty() || normalizedCurrent == "FFFFFF") {
-
-                setIniFileValue(THEME_CONFIG_INI_PATH, "theme", colorKey, hex);
-
-            }
-
-        }
-
-        tsl::initializeTheme();
-
-        tsl::initializeThemeVars();
-
-        reloadMenu = reloadMenu2 = true;
-
-    }
-
-public:
-
-    TextColorPickerGui() {
-
-        loadFromIni();
-
-    }
-
-    tsl::elm::Element* createUI() override {
-
-        auto* frame = new tsl::elm::OverlayFrame(TEXT_COLOR, "");
-
-        auto* list = new tsl::elm::List();
-
-        m_drawer = new tsl::elm::CustomDrawer([this](tsl::gfx::Renderer* renderer, s32 x, s32 y, s32 w, s32 h) {
-
-            const s32 cx = x + (w / 2);
-
-            const s32 cy = y + (h / 2) - 10;
-
-            const tsl::Color preview = rgb888To444(m_r, m_g, m_b);
-
-            renderer->drawCircle(cx, cy - 55, 48, true, preview);
-
-            renderer->drawCircle(cx, cy - 55, 49, false, tsl::style::color::ColorFrame);
-
-            const s32 rowY = cy + 35;
-
-            const s32 spacing = 110;
-
-            const s32 startX = cx - spacing;
-
-            const tsl::Color cR = rgb888To444(m_r, 0, 0);
-
-            const tsl::Color cG = rgb888To444(0, m_g, 0);
-
-            const tsl::Color cB = rgb888To444(0, 0, m_b);
-
-            const tsl::Color border = tsl::style::color::ColorFrame;
-
-            const tsl::Color sel = tsl::style::color::ColorHighlight;
-
-            renderer->drawCircle(startX, rowY, 24, true, cR);
-
-            renderer->drawCircle(startX + spacing, rowY, 24, true, cG);
-
-            renderer->drawCircle(startX + spacing * 2, rowY, 24, true, cB);
-
-            renderer->drawCircle(startX, rowY, 25, false, (m_channel == 0) ? sel : border);
-
-            renderer->drawCircle(startX + spacing, rowY, 25, false, (m_channel == 1) ? sel : border);
-
-            renderer->drawCircle(startX + spacing * 2, rowY, 25, false, (m_channel == 2) ? sel : border);
-
-            char buf[64];
-
-            snprintf(buf, sizeof(buf), "R:%3u  G:%3u  B:%3u", (unsigned)m_r, (unsigned)m_g, (unsigned)m_b);
-
-            const auto dims = renderer->getTextDimensions(buf, false, 18);
-
-            renderer->drawString(buf, false, cx - (dims.first / 2), rowY + 34, 18, tsl::style::color::ColorText);
-
-            const std::string hex = currentHex();
-
-            const auto hexDims = renderer->getTextDimensions(hex, true, 18);
-
-            renderer->drawString(hex, true, cx - (hexDims.first / 2), rowY + 56, 18, preview);
-
-            renderer->drawString(TEXT_COLOR_PICKER_HINT, false, x + 18, y + h - 28, 16, tsl::style::color::ColorDescription);
-
-        });
-
-        list->addItem(m_drawer, 420);
-
-        frame->setContent(list);
-
-        return frame;
-
-    }
-
-    bool handleInput(uint64_t keysDown, uint64_t, const HidTouchState&, HidAnalogStickState, HidAnalogStickState) override {
-
-        applyHomeLedPatternForKeys(keysDown, keysDown);
-
-        if (keysDown & KEY_B) {
-
-            tsl::goBack();
-
-            return true;
-
-        }
-
-        if ((keysDown & KEY_A) && !(keysDown & ~KEY_A & ALL_KEYS_MASK)) {
-
-            saveToIni();
-
-            requestRedraw();
-
-            return true;
-
-        }
-
-        if (keysDown & KEY_LEFT) {
-
-            m_channel = (m_channel + 2) % 3;
-
-            requestRedraw();
-
-            return true;
-
-        }
-
-        if (keysDown & KEY_RIGHT) {
-
-            m_channel = (m_channel + 1) % 3;
-
-            requestRedraw();
-
-            return true;
-
-        }
-
-        int delta = 0;
-
-        if (keysDown & KEY_UP) delta += 1;
-
-        if (keysDown & KEY_DOWN) delta -= 1;
-
-        if (keysDown & KEY_R) delta += 10;
-
-        if (keysDown & KEY_L) delta -= 10;
-
-        if (delta != 0) {
-
-            if (m_channel == 0) m_r = clampU8((int)m_r + delta);
-
-            else if (m_channel == 1) m_g = clampU8((int)m_g + delta);
-
-            else m_b = clampU8((int)m_b + delta);
-
-            requestRedraw();
-
-            return true;
-
-        }
-
-        return false;
-
-    }
-
-};
-
 static inline bool useGlassBlur = true;
-
-// Версии в списках: переключатели «Версии libryazhahand» / «Версии пакетов» (настройки темы) заменили в интерфейсе
-
-// прежние hide_*_versions — выключенные, они прячут версии. Ключи hide_*_versions в config.ini по-прежнему работают.
-
-static inline bool overlayVersionsShown() { return !hideOverlayVersions && useLibryazhahandVersions; }
-
-static inline bool packageVersionsShown() { return !hidePackageVersions && usePackageVersions; }
 
 class RyzhandSettingsMenu : public tsl::Gui {
 
@@ -4069,8 +3483,6 @@ private:
     static inline bool exitOnBack = false;  // static so it survives the System / Tools page swap
 
     bool softwareHasUpdated = false;
-
-    bool rightAlignmentState;
 
     u64 holdStartTick;
 
@@ -4436,16 +3848,6 @@ private:
 
                 }
 
-                if (targetMenu == "textColorPicker") {
-
-                    tsl::changeTo<TextColorPickerGui>();
-
-                    selectedListItem = listItem;
-
-                    return true;
-
-                }
-
                 tsl::changeTo<RyzhandSettingsMenu>(targetMenu);
 
                 selectedListItem = listItem;
@@ -4806,16 +4208,6 @@ private:
 
                 returnJumpItemValue = "";
 
-            } else if (iniKey == "libryazhahand_versions" || iniKey == "package_versions") {
-
-                if (!actualState) returnJumpItemValue = "";
-
-            } else if (iniKey == "glass_blur") {
-
-                // Стекло этого же меню — сразу; другие оверлеи прочтут glass_blur при запуске.
-
-                if (ryzGlassSetEnabled) ryzGlassSetEnabled(actualState);
-
             } else if (iniKey == "auto_ntp_sync") {
 
                 if (!state) {
@@ -4934,6 +4326,310 @@ private:
 
 
 
+    // A named slider: `labels` are its steps, `step` the current one, `onStep` gets the new one.
+
+    // Locked like every slider of the menu (A unlocks it), and it reports once the finger or the
+
+    // button is up. The callback goes first: setProgress without one works in percent.
+
+    static void addStepBar(tsl::elm::List* list, const std::string& title, std::vector<std::string> labels, size_t step,
+
+                           void (*onStep)(s16 step)) {
+
+        auto* bar = new tsl::elm::NamedStepTrackBarV2(title, "", labels, nullptr, nullptr, {}, "", false, false);
+
+        bar->setSimpleCallback([onStep](s16, s16 index) { if (index >= 0) onStep(index); });
+
+        bar->setProgress(static_cast<u8>(std::min(step, labels.size() - 1)));
+
+        list->addItem(bar);
+
+    }
+
+    static std::string secondsLabel(u32 ms) {
+
+        char number[8];
+
+        snprintf(number, sizeof(number), "%u.%u", static_cast<unsigned>(ms / 1000), static_cast<unsigned>(ms % 1000 / 100));
+
+        return number + (" " + SEC_ABBR);
+
+    }
+
+
+
+    // Стекло (libglass): кадр выводит видеочип, под меню и оверлеями — живой размытый экран игры. Выкл (без видеочипа)
+
+    // · 1…8, по умолчанию 5. Здесь и в панели sys-quick — сразу, другие оверлеи прочтут glass_strength при запуске;
+
+    // glass_blur рядом — для сборок без glass_strength.
+
+    static void addGlassBlurBar(tsl::elm::List* list, const IniSection& section) {
+
+        useGlassBlur = iniBool(section, "glass_blur", true);
+
+        const auto saved = section.find("glass_strength");
+
+        const int strength = (saved != section.end() && !saved->second.empty()) ? std::clamp(ult::stoi(saved->second), 0, 8)
+
+                                                                                : (useGlassBlur ? 5 : 0);
+
+        addStepBar(list, GLASS_BLUR, { OFF, "1", "2", "3", "4", "5", "6", "7", "8" }, strength, [](s16 step) {
+
+            if (ryzGlassSetStrength) ryzGlassSetStrength(static_cast<u8>(step));
+
+            else if (ryzGlassSetEnabled) ryzGlassSetEnabled(step > 0);
+
+            useGlassBlur = step > 0;
+
+            setRyzhandConfig("glass_strength", ult::to_string(step));
+
+            setRyzhandConfig("glass_blur", step > 0 ? TRUE_STR : FALSE_STR);
+
+        });
+
+    }
+
+
+
+    // Уведомления: сколько висят («Авто» — сколько просит само сообщение), сколько их видно сразу, и очистка очереди.
+
+    static constexpr u32 kNotifyFirstMs = 1500, kNotifyStepMs = 500, kNotifySteps = 8;
+
+    static void addNotificationBars(tsl::elm::List* list) {
+
+        std::vector<std::string> times = { AUTO };
+
+        for (u32 i = 0; i < kNotifySteps; ++i) times.push_back(secondsLabel(kNotifyFirstMs + i * kNotifyStepMs));
+
+        const u32 ms = tsl::notificationDurationMs;
+
+        const size_t timeStep = ms == 0 ? 0 : 1 + (std::max(ms, kNotifyFirstMs) - kNotifyFirstMs) / kNotifyStepMs;
+
+        addStepBar(list, NOTIFY_DURATION, std::move(times), timeStep, [](s16 step) {
+
+            tsl::notificationDurationMs = step == 0 ? 0 : kNotifyFirstMs + static_cast<u32>(step - 1) * kNotifyStepMs;
+
+            setRyzhandConfig("notification_duration", ult::to_string(tsl::notificationDurationMs));
+
+        });
+
+
+
+        std::vector<std::string> slots;
+
+        for (int i = 1; i <= tsl::NotificationPrompt::MAX_VISIBLE; ++i) slots.push_back(ult::to_string(i));
+
+        addStepBar(list, MAX_SLOTS, std::move(slots), static_cast<size_t>(std::max(tsl::maxNotifications, 1) - 1), [](s16 step) {
+
+            tsl::maxNotifications = step + 1;
+
+            setRyzhandConfig("max_notifications", ult::to_string(step + 1));
+
+        });
+
+
+
+        auto* clearItem = new tsl::elm::CompactListItem(CLEAR_QUEUE, "", true);
+
+        clearItem->setClickListener([clearItem](u64 keys) {
+
+            if (runningInterpreter.load(acquire)) return false;
+
+            if (!((keys & KEY_A) && !(keys & ~KEY_A & ALL_KEYS_MASK))) return false;
+
+            {
+
+                std::lock_guard<std::mutex> jsonLock(tsl::notificationJsonMutex);
+
+                deleteFileOrDirectoryByPattern(ult::NOTIFICATIONS_PATH + "*.notify");
+
+            }
+
+            clearItem->setValue(CHECKMARK_SYMBOL);
+
+            return true;
+
+        });
+
+        list->addItem(clearItem);
+
+    }
+
+
+
+    // Сколько держать A на пунктах с подтверждением: 0,5…5 с, действует сразу (processHold читает её каждый кадр).
+
+    static void addHoldDurationBar(tsl::elm::List* list) {
+
+        std::vector<std::string> times;
+
+        for (u32 ms = 500; ms <= 5000; ms += 500) times.push_back(secondsLabel(ms));
+
+        addStepBar(list, HOLD_DURATION, std::move(times), ult::holdDurationMs / 500 - 1, [](s16 step) {
+
+            ult::holdDurationMs = static_cast<u64>(step + 1) * 500;
+
+            setRyzhandConfig("hold_duration", ult::to_string(ult::holdDurationMs));
+
+        });
+
+    }
+
+
+
+    // Подсветка HOME: настройки лежат в config/ryazhahand/led.ini, светит модуль Ryazha-LED. У Lite яркости нет.
+
+    static void addHomeLightBars(tsl::elm::List* list) {
+
+        using ryz::led::Mode;
+
+        const ryz::led::Settings led = ryz::led::load();
+
+        addStepBar(list, MODE, { OFF, LED_SOLID, LED_PULSE, LED_FADE, LED_ON_PRESS }, static_cast<size_t>(led.mode), [](s16 step) {
+
+            auto led = ryz::led::load();
+
+            led.mode = static_cast<Mode>(step);
+
+            ryz::led::save(led);
+
+            homeLedEnabled = led.mode != Mode::Off;
+
+            setRyzhandConfig("home_led", homeLedEnabled ? TRUE_STR : FALSE_STR);
+
+        });
+
+        std::vector<std::string> levels;
+
+        for (int percent = 0; percent <= 100; percent += 5) levels.push_back(ult::to_string(percent) + "%");
+
+        addStepBar(list, BRIGHTNESS, std::move(levels), led.brightness / 5, [](s16 step) {
+
+            auto led = ryz::led::load();
+
+            led.brightness = static_cast<uint8_t>(std::min<int>(step * 5, 100));
+
+            ryz::led::save(led);
+
+        });
+
+    }
+
+
+
+    // «Цвет текста»: образец и три ползунка по 16 ступеней — столько оттенков канала и различает рендер (RGBA4444).
+
+    static inline std::array<u8, 3> s_textColor{0xF, 0xF, 0xF};
+
+    static std::string textColorHex() {
+
+        char hex[8];
+
+        snprintf(hex, sizeof(hex), "%02X%02X%02X", s_textColor[0] * 17, s_textColor[1] * 17, s_textColor[2] * 17);
+
+        return hex;
+
+    }
+
+    static std::string plainHex(std::string color) {
+
+        if (!color.empty() && color.front() == '#') color.erase(0, 1);
+
+        std::transform(color.begin(), color.end(), color.begin(), ::toupper);
+
+        return color;
+
+    }
+
+    void addTextColorBars(tsl::elm::List* list) {
+
+        addHeader(list, TEXT_COLOR);
+
+        const std::string saved = plainHex(parseValueFromIniSection(THEME_CONFIG_INI_PATH, "theme", "text_color"));
+
+        const unsigned long rgb = saved.size() == 6 ? std::strtoul(saved.c_str(), nullptr, 16) : 0xFFFFFFul;
+
+        for (u32 i = 0; i < 3; ++i) s_textColor[i] = static_cast<u8>(rgb >> (20 - 8 * i) & 0xF);
+
+
+
+        list->addItem(new tsl::elm::CustomDrawer([](tsl::gfx::Renderer* renderer, s32 x, s32 y, s32 w, s32 h) {
+
+            const tsl::Color color(s_textColor[0], s_textColor[1], s_textColor[2], 0xF);
+
+            const std::string hex = textColorHex();
+
+            renderer->drawString(SAMPLE_TEXT, false, x + 19, y + h / 2 + 9, 26, color);
+
+            renderer->drawString(hex, false, x + w - 19 - renderer->getTextDimensions(hex, false, 20).first, y + h / 2 + 7, 20, color);
+
+        }), 70);
+
+        const std::string* const names[3] = { &RED, &GREEN, &BLUE };
+
+        for (u32 i = 0; i < 3; ++i) {
+
+            auto* bar = new tsl::elm::TrackBarV2(*names[i], "", 0, 15, "", nullptr, nullptr, {}, "", false, false, -1, false, true);
+
+            bar->setValueAndIndex(s_textColor[i]);
+
+            bar->setSimpleCallback([bar, i](s16 value, s16) {
+
+                s_textColor[i] = static_cast<u8>(std::clamp<s16>(value, 0, 15));
+
+                if (bar->isFinalUpdate()) saveTextColor();
+
+            });
+
+            list->addItem(bar);
+
+        }
+
+    }
+
+    // Вместе с text_color меняются имена оверлеев и пакетов, а остальные надписи — если их не красили отдельно:
+
+    // белые или того же цвета, что был у текста.
+
+    static void saveTextColor() {
+
+        auto ini = getParsedDataFromIniFile(THEME_CONFIG_INI_PATH);
+
+        auto& theme = ini["theme"];
+
+        const std::string hex = textColorHex(), previous = plainHex(theme["text_color"]);
+
+        if (hex == previous) return;
+
+        for (const char* key : { "text_color", "overlay_text_color", "package_text_color" }) theme[key] = hex;
+
+        for (const char* key : { "header_text_color", "notification_text_color", "bottom_text_color", "info_text_color",
+
+                                 "default_overlay_color", "default_package_color" }) {
+
+            std::string& color = theme[key];
+
+            const std::string current = plainHex(color);
+
+            if (current.empty() || current == "FFFFFF" || current == previous) color = hex;
+
+        }
+
+        saveIniFileData(THEME_CONFIG_INI_PATH, ini);
+
+        tsl::initializeTheme();
+
+        tsl::initializeThemeVars();
+
+        reloadMenu = reloadMenu2 = true;
+
+    }
+
+    UpdateCheck m_updateCheck;
+
+
+
     std::vector<std::string> filesList;
 
 
@@ -4959,6 +4655,10 @@ private:
         if (sel == "toolsMenu")             { *isLeft = false; return "systemMenu"; }
 
         if (sel == "themeSettingsMenu")     { *isLeft = false; return "themeMenu"; }
+
+        if (sel == "soundsMenu")            { *isLeft = true;  return ult::limitedMemory ? nullptr : "soundSettingsMenu"; }
+
+        if (sel == "soundSettingsMenu")     { *isLeft = false; return "soundsMenu"; }
 
         if (sel == "wallpaperMenu")         { *isLeft = true;  return hasWallpaperSettings() ? "wallpaperSettingsMenu" : nullptr; }
 
@@ -5502,6 +5202,8 @@ public:
 
             addListItem(list, LANGUAGE, defaultLang, "languageMenu");
 
+            addListItem(list, NOTIFICATIONS, DROPDOWN_SYMBOL, "notificationsMenu");
+
             addListItem(list, SYSTEM, DROPDOWN_SYMBOL, "systemMenu");
 
             addListItem(list, TXT_READER, DROPDOWN_SYMBOL, "txtReaderMenu");
@@ -5522,7 +5224,7 @@ public:
 
                 std::transform(displayColor.begin(), displayColor.end(), displayColor.begin(), ::toupper);
 
-                addListItem(list, TEXT_COLOR, displayColor, "textColorPicker");
+                addListItem(list, TEXT_COLOR, displayColor, "textColorMenu");
 
             }
 
@@ -5542,7 +5244,7 @@ public:
 
 
 
-            addListItem(list, MISCELLANEOUS, DROPDOWN_SYMBOL, "miscMenu");
+            addListItem(list, FEATURES, DROPDOWN_SYMBOL, "miscMenu");
 
         } else if (dropdownSelection == KEY_COMBO_STR) {
 
@@ -5898,7 +5600,7 @@ public:
 
             svcGetSystemInfo(&RAM_Total_system_u, 0, INVALID_HANDLE, 2);
 
-            char ramString[24];
+            char ramString[48];
 
             const float freeRamMB = static_cast<float>(RAM_Total_system_u - RAM_Used_system_u) / (1024.0f * 1024.0f);
 
@@ -6012,7 +5714,7 @@ public:
 
                 const auto updateRamDisplay = [&](float freeMB) {
 
-                    char buf[24];
+                    char buf[48];
 
                     snprintf(buf, sizeof(buf), "%.2f MB %s", freeMB, FREE.c_str());
 
@@ -6052,7 +5754,7 @@ public:
 
                         if (tsl::notification)
 
-                            tsl::notification->showNow(NOTIFY_HEADER + NOT_ENOUGH_MEMORY, 23);
+                            tsl::notification->showNow(tsl::NotificationKind::Warning, NOTIFY_HEADER + NOT_ENOUGH_MEMORY, 23);
 
                         this->exitOnBack = false;
 
@@ -6086,17 +5788,17 @@ public:
 
                         if (previousSliderMB >= 6 && newMB < 6)
 
-                            tsl::notification->showNow(NOTIFY_HEADER + WALLPAPER_SUPPORT_DISABLED, 23);
+                            tsl::notification->showNow(tsl::NotificationKind::Info, NOTIFY_HEADER + WALLPAPER_SUPPORT_DISABLED, 23);
 
                     } else {
 
                         if (previousSliderMB <= 8 && newMB > 8)
 
-                            tsl::notification->showNow(NOTIFY_HEADER + FULL_COLOR_SUPPORT_ENABLED, 23);
+                            tsl::notification->showNow(tsl::NotificationKind::Info, NOTIFY_HEADER + FULL_COLOR_SUPPORT_ENABLED, 23);
 
                         else if (previousSliderMB < 6 && newMB >= 6)
 
-                            tsl::notification->showNow(NOTIFY_HEADER + WALLPAPER_SUPPORT_ENABLED, 23);
+                            tsl::notification->showNow(tsl::NotificationKind::Info, NOTIFY_HEADER + WALLPAPER_SUPPORT_ENABLED, 23);
 
                     }
 
@@ -6276,23 +5978,23 @@ public:
 
                 { &SWITCH_2_STYLE,       &useSwitch2Style,       "switch_2_style",  true,  0 },
 
+                { &STAIRCASE_EFFECT,     &transitionEffectEnabled, "transition_effect", true, 0 },
+
             };
 
             static const ToggleRow kLabelColors[] = {
 
-                { &IN_PACKAGE_TITLES,     &useInPackageTitles,      "in_package_titles",     false, kReloadMenu },
-
                 { &LIBRYZHAND_TITLES,   &useLibryazhahandTitles,   "libryazhahand_titles",   false, kReloadMenu },
-
-                { &LIBRYZHAND_VERSIONS, &useLibryazhahandVersions, "libryazhahand_versions", true,  kReloadMenu },
 
                 { &PACKAGE_TITLES,        &usePackageTitles,        "package_titles",        false, kReloadMenu },
 
-                { &PACKAGE_VERSIONS,      &usePackageVersions,      "package_versions",      true,  kReloadMenu },
+                { &IN_PACKAGE_TITLES,     &useInPackageTitles,      "in_package_titles",     false, kReloadMenu },
 
             };
 
             addHeader(list, THEME_SETTINGS);
+
+            addGlassBlurBar(list, ryazhahandSection);
 
             addToggleRows(list, &ryazhahandSection, kTheme);
 
@@ -6458,25 +6160,99 @@ public:
 
             }
 
-            if (filesList.empty()) {
+            if (filesList.empty())
 
-                auto* hint = new tsl::elm::CompactListItem("Нет ZIP-паков");
-
-                hint->setValue(SOUNDS_PATH);
-
-                list->addItem(hint);
-
-                auto* hint2 = new tsl::elm::CompactListItem("Положите *.zip сюда");
-
-                hint2->setValue("default.zip");
-
-                list->addItem(hint2);
-
-            }
+                addDescription(list, NO_SOUND_PACKS + " " + SOUNDS_PATH.substr(SOUNDS_PATH.find('/')));
 
             filesList.clear();
 
             filesList.shrink_to_fit();
+
+        } else if (dropdownSelection == "soundSettingsMenu") {
+
+            const auto ryazhahandSection = getKeyValuePairsFromSection(RYZHAND_CONFIG_INI_PATH, RYZHAND_PROJECT_NAME);
+
+            static const ToggleRow kSounds[] = {
+
+                { &SOUND_EFFECTS,    &useSoundEffects,         "sound_effects",    false, 0 },
+
+                { &SOUND_NAVIGATION, &ult::useNavigationSound, "sound_navigation", true,  0 },
+
+                { &SOUND_ENTER,      &ult::useEnterSound,      "sound_enter",      true,  0 },
+
+                { &SOUND_EXIT,       &ult::useExitSound,       "sound_exit",       true,  0 },
+
+                { &SOUND_WALL,       &ult::useWallSound,       "sound_wall",       true,  0 },
+
+            };
+
+            addHeader(list, SOUND_SETTINGS);
+
+            addToggleRows(list, &ryazhahandSection, kSounds);
+
+        } else if (dropdownSelection == "notificationsMenu") {
+
+            const auto ryazhahandSection = getKeyValuePairsFromSection(RYZHAND_CONFIG_INI_PATH, RYZHAND_PROJECT_NAME);
+
+            static const ToggleRow kNotifications[] = {
+
+                { &STARTUP_NOTIFICATION,   &useStartupNotification,  "startup_notification",         true,  0 },
+
+                { &EXTERNAL_NOTIFICATIONS, &useNotifications,        "notifications",                true,  0 },
+
+                { &API_TOGGLE_HOTKEY,      &useNotificationsHotkey,  "notifications_hotkey",         true,  0 },
+
+                { &SILENCE_NOTIFICATIONS,  &silenceNotifications,    "silence_notifications",        false, 0 },
+
+                { &SWITCH_2_STYLE,         &useSwitch2Notifications, "notifications_switch_2_style", true,  0 },
+
+            };
+
+            static const ToggleRow kKinds[] = {
+
+                { &NOTIFY_INFO,    &tsl::notificationKindShown[0], "notify_info",    true, 0 },
+
+                { &NOTIFY_SUCCESS, &tsl::notificationKindShown[1], "notify_success", true, 0 },
+
+                { &NOTIFY_WARNING, &tsl::notificationKindShown[2], "notify_warning", true, 0 },
+
+                { &NOTIFY_ERROR,   &tsl::notificationKindShown[3], "notify_error",   true, 0 },
+
+            };
+
+            addHeader(list, NOTIFICATIONS);
+
+            addDescription(list, NOTIFICATIONS_OVERVIEW_DESC);
+
+            addToggleRows(list, &ryazhahandSection, kNotifications);
+
+            addNotificationBars(list);
+
+
+
+            addHeader(list, NOTIFY_KINDS);
+
+            addToggleRows(list, &ryazhahandSection, kKinds);
+
+
+
+            addHeader(list, USER_GUIDE);
+
+            std::vector<std::string> actions = { DISMISS_NOTIFICATION, API_TOGGLE };
+
+            std::vector<std::string> buttons = { "\uE0B6 (" + CLICK + ")  \uE058 (" + TAP + ")", "\uE0B6 (" + HOLD_FOR_3S + ")" };
+
+            size_t buttonsWidth = 0;
+
+            for (const auto& s : buttons)
+
+                buttonsWidth = std::max(buttonsWidth, static_cast<size_t>(tsl::gfx::calculateStringWidth(s, 16, false)));
+
+            drawTable(list, {}, actions, buttons, static_cast<size_t>(tsl::cfg::FramebufferWidth) - 90 - buttonsWidth, 20, 9+2, 4);
+
+        } else if (dropdownSelection == "textColorMenu") {
+
+            addTextColorBars(list);
 
         } else if (dropdownSelection == "wallpaperMenu") {
 
@@ -7004,6 +6780,8 @@ public:
 
                 { &CLOCK,             &hideClock,          "hide_clock",           false, kNoIniRead | kInvert },
 
+                { &NETWORK,           &hideNetwork,        "hide_network",         false, kNoIniRead | kInvert },
+
                 { &SOC_TEMPERATURE,   &hideSOCTemp,        "hide_soc_temp",        false, kNoIniRead | kInvert },
 
                 { &PCB_TEMPERATURE,   &hidePCBTemp,        "hide_pcb_temp",        false, kNoIniRead | kInvert },
@@ -7042,13 +6820,47 @@ public:
 
         } else if (dropdownSelection == "miscMenu") {
 
-            // Load INI section once instead of 14 separate file reads
-
             const auto ryazhahandSection = getKeyValuePairsFromSection(RYZHAND_CONFIG_INI_PATH, RYZHAND_PROJECT_NAME);
 
-            auto getBoolValue = [&](const char* key, bool defaultValue = false) -> bool {
+            static const ToggleRow kControls[] = {
 
-                return iniBool(ryazhahandSection, key, defaultValue);
+                { &LAUNCH_COMBOS,    &useLaunchCombos,         "launch_combos",    true,  0 },
+
+                { &SWIPE_TO_OPEN,    &useSwipeToOpen,          "swipe_to_open",    true,  0 },
+
+                { &HOME_SHORTCUT,    &useHomeShortcut,         "home_shortcut",    true,  0 },
+
+                { &STICK_NAVIGATION, &ult::useStickNavigation, "stick_navigation", true,  0 },
+
+                { &BUTTON_HAPTICS,   &useButtonHaptics,        "button_haptics",   false, 0 },
+
+                { &TOUCH_HAPTICS,    &useTouchHaptics,         "touch_haptics",    true,  0 },
+
+            };
+
+            static const ToggleRow kMenu[] = {
+
+                { &PACKAGES_MENU,      &hidePackages,         "hide_packages",      false, kInvert | kReloadMenu | kReloadMenu2 },
+
+                { &PAGE_SWAP,          &usePageSwap,          "page_swap",          false, kReloadMenu },
+
+                { &RIGHT_SIDE_MODE,    &useRightAlignment,    "right_alignment",    false, 0 },
+
+                { &USER_GUIDE,         &hideUserGuide,        "hide_user_guide",    false, kInvert | kReloadMenu | kReloadMenu2 },
+
+                { &OPAQUE_SCREENSHOTS, &useOpaqueScreenshots, "opaque_screenshots", true,  0 },
+
+                { &SHOW_HIDDEN,        &hideHidden,           "hide_hidden",        false, kInvert | kReloadMenu },
+
+                { &SHOW_DELETE,        &hideDelete,           "hide_delete",        false, kInvert },
+
+                { &SHOW_UNSUPPORTED,   &hideUnsupported,      "hide_unsupported",   false, kInvert | kReloadMenu | kReloadMenu2 },
+
+            };
+
+            static const ToggleRow kUpdates[] = {
+
+                { &NTP_SYNC_DOWNLOADS, &useAutoNTPSync, "auto_ntp_sync", true, 0 },
 
             };
 
@@ -7056,813 +6868,57 @@ public:
 
             addDescription(list, FEATURES_OVERVIEW_DESC);
 
-            useLaunchCombos = getBoolValue("launch_combos", true); // TRUE_STR default
 
-            createToggleListItem(list, LAUNCH_COMBOS, useLaunchCombos, "launch_combos");
 
-            // Каталог для записи /config/ryazhahand-led/mode из ryz::led::save() (её читают старые сборки модуля).
+            addHeader(list, INPUT_SETTINGS);
 
-            ensureDirExists("sdmc:/config/ryazhahand-led");
+            addToggleRows(list, &ryazhahandSection, kControls);
 
-            homeLedEnabled = getBoolValue("home_led", true);
+            addHoldDurationBar(list);
 
-            {
 
-                // ═══ СВЕЧЕНИЕ LED ═══
-
-                //
-
-                // Управляет встроенным Ryazha-LED sysmodule (title id
-
-                // 0100000000000ED1). Sysmodule auto-detect'ит железо
-
-                // (Lite / обычная Switch) и применяет настройки в
-
-                // соответствующий бэкенд (GPIO PWM для Lite,
-
-                // hidsysSetNotificationLedPattern для остального).
-
-                //
-
-                // ryz::led::save() пишет только канонический
-
-                // /config/ryazhahand/led.ini. Встроенный sysmodule сам
-
-                // сравнивает изменения конфигурации, других файлов-сигналов
-
-                // нет.
-
-                //
-
-                // На Lite дополнительно сохраняется её совместимый конфиг,
-
-                // который не трогает hidsys на обычной Switch/OLED.
-
-                addHeader(list, "СВЕЧЕНИЕ LED");
-
-                using ryz::led::Mode;
-
-                ryz::led::Settings ledS = ryz::led::load();
-
-                // --- Режим (Откл / Постоянно / Пульсация / Плавный / При нажатии) ---
-
-                // OnPress — через applyHomeLedPatternForKeys:
-
-                // короткий импульс на каждый зарегистрированный KEY_*.
-
-                static std::vector<std::string> ledModeLabels = {
-
-                    std::string(ryz::led::modeName(Mode::Off)),
-
-                    std::string(ryz::led::modeName(Mode::Solid)),
-
-                    std::string(ryz::led::modeName(Mode::Pulse)),
-
-                    std::string(ryz::led::modeName(Mode::Fade)),
-
-                    std::string(ryz::led::modeName(Mode::OnPress)),
-
-                };
-
-                const u8 initialMode = std::min<u8>(static_cast<u8>(ledS.mode),
-
-                                                    static_cast<u8>(ledModeLabels.size() - 1));
-
-                auto* ledModeBar = new tsl::elm::NamedStepTrackBarV2(
-
-                    "Режим",
-
-                    "",
-
-                    ledModeLabels,
-
-                    nullptr, nullptr, {}, "",
-
-                    false,   // unlockedTrackbar
-
-                    false    // executeOnEveryTick -- сохраняем на release
-
-                );
-
-                // ВАЖНО: setSimpleCallback ДО setProgress. Иначе StepTrackBarV2::setProgress
-
-                // уходит в ветку 0..100 (m_simpleCallback == nullptr) и зажирает
-
-                // m_value 33-ками вместо 0..3, из-за чего ползунок визуально съезжает.
-
-                ledModeBar->setSimpleCallback([](s16 /*value*/, s16 index) {
-
-                    if (index < 0) return;
-
-                    auto cur = ryz::led::load();
-
-                    cur.mode = static_cast<Mode>(index);
-
-                    // Постоянный LED применяет только Ryazha-LED sysmodule,
-
-                    // который увидит изменённый led.ini. Никаких параллельных
-
-                    // hidsys pattern из UI здесь не отправляем.
-
-                    ryz::led::save(cur);
-
-                });
-
-                ledModeBar->setProgress(initialMode);
-
-                list->addItem(ledModeBar);
-
-                // --- Яркость 0..100 % шагами по 5 (21 шаг) ---
-
-                // На обычной Switch sys-notif-LED ветка маппит это в 0..15
-
-                // hidsys-intensity. На Lite GPIO -- бит вкл/выкл, поэтому
-
-                // brightness там игнорируется, но писать в один INI
-
-                // безопасно (sysmodule просто не читает соответствующий
-
-                // ключ на Lite-ветке).
-
-                static std::vector<std::string> ledBrightLabels;
-
-                if (ledBrightLabels.empty()) {
-
-                    for (int i = 0; i <= 20; i++) ledBrightLabels.push_back(std::to_string(i * 5) + "%");
-
-                }
-
-                const u8 initialBright = std::min<u8>(ledS.brightness / 5, 20);
-
-                auto* ledBrightBar = new tsl::elm::NamedStepTrackBarV2(
-
-                    "Яркость",
-
-                    "",
-
-                    ledBrightLabels,
-
-                    nullptr, nullptr, {}, "",
-
-                    false,
-
-                    false
-
-                );
-
-                // Callback ДО setProgress (см. комментарий выше про legacy ветку).
-
-                ledBrightBar->setSimpleCallback([](s16 /*value*/, s16 index) {
-
-                    if (index < 0) return;
-
-                    auto cur = ryz::led::load();
-
-                    cur.brightness = static_cast<uint8_t>(std::min<int>(index * 5, 100));
-
-                    // Яркость так же применяет только Ryazha-LED sysmodule.
-
-                    ryz::led::save(cur);
-
-                });
-
-                ledBrightBar->setProgress(initialBright);
-
-                list->addItem(ledBrightBar);
-
-                // Совместимость со старой настройкой home_led: boot-логика
-
-                // и autostart-нотификация читают именно её. mode==Off ->
-
-                // false, иначе true.
-
-                homeLedEnabled = (ledS.mode != Mode::Off);
-
-                setIniFileValue(RYZHAND_CONFIG_INI_PATH, RYZHAND_PROJECT_NAME,
-
-                                "home_led", homeLedEnabled ? TRUE_STR : FALSE_STR);
-
-            }
-
-            // transition_effect, page_swap, dynamic_logo, selection_bg переехали
-
-            // в секцию "ИНТЕРФЕЙС" ниже -- они все про внешний вид меню.
-
-            // ═══ УВЕДОМЛЕНИЯ ═══
-
-            // Сгруппировали в отдельную подсекцию, чтобы юзер видел что
-
-            // относится к notify-системе. Сами toggle'ы те же, просто
-
-            // под понятным header'ом.
-
-            addHeader(list, "УВЕДОМЛЕНИЯ");
-
-            useStartupNotification = getBoolValue("startup_notification", true);
-
-            createToggleListItem(list, STARTUP_NOTIFICATION, useStartupNotification, "startup_notification");
-
-            useNotifications = getBoolValue("notifications", true);
-
-            createToggleListItem(list, EXTERNAL_NOTIFICATIONS, useNotifications, "notifications");
-
-            // Глобальный mute API-уведомлений + hotkey-переключатель (upstream v2.4.5).
-
-            silenceNotifications = getBoolValue("silence_notifications", false);
-
-            createToggleListItem(list, SILENCE_NOTIFICATIONS, silenceNotifications, "silence_notifications");
-
-            useNotificationsHotkey = getBoolValue("notifications_hotkey", true);
-
-            createToggleListItem(list, API_TOGGLE_HOTKEY, useNotificationsHotkey, "notifications_hotkey");
-
-            // Уведомления в стиле Switch 2 (Ultrahand 2.6).
-
-            useSwitch2Notifications = getBoolValue("notifications_switch_2_style", true);
-
-            createToggleListItem(list, SWITCH_2_STYLE, useSwitch2Notifications, "notifications_switch_2_style");
-
-            // Per-event toggle для категорий уведомлений.
-
-            // ВАЖНО: createToggleListItem захватывает state по ссылке, поэтому
-
-            // переменные обязаны жить дольше функции -- static-local.
-
-            // Гранулярнее чем "notifications" -- можно отключить только
-
-            // info-сообщения но оставить ошибки, и т.п.
-
-            {
-
-                static bool notifyInfo = false;
-
-                notifyInfo = getBoolValue("notify_info", true);
-
-                createToggleListItem(list, "Информационные", notifyInfo, "notify_info");
-
-                static bool notifySuccess = false;
-
-                notifySuccess = getBoolValue("notify_success", true);
-
-                createToggleListItem(list, "Успехи", notifySuccess, "notify_success");
-
-                static bool notifyWarning = false;
-
-                notifyWarning = getBoolValue("notify_warning", true);
-
-                createToggleListItem(list, "Предупреждения", notifyWarning, "notify_warning");
-
-                static bool notifyError = false;
-
-                notifyError = getBoolValue("notify_error", true);
-
-                createToggleListItem(list, "Ошибки", notifyError, "notify_error");
-
-            }
-
-            // Длительность показа уведомления (1.5с..5с шаг 500мс = 8 шагов).
-
-            {
-
-                auto durIt = ryazhahandSection.find("notify_duration_ms");
-
-                u32 currentDurMs = (durIt != ryazhahandSection.end())
-
-                    ? static_cast<u32>(std::max(1500, std::min(5000, ult::stoi(durIt->second))))
-
-                    : 2500u;
-
-                static std::vector<std::string> durLabels;
-
-                if (durLabels.empty()) {
-
-                    for (int i = 0; i < 8; i++) {
-
-                        char buf[16];
-
-                        // 1.5, 2.0, 2.5, ... 5.0
-
-                        snprintf(buf, sizeof buf, "%.1fс", 1.5 + i * 0.5);
-
-                        durLabels.emplace_back(buf);
-
-                    }
-
-                }
-
-                const u8 initialDurStep = std::min<u8>(
-
-                    static_cast<u8>(((currentDurMs - 1500) / 500)), 7);
-
-                auto* durBar = new tsl::elm::NamedStepTrackBarV2(
-
-                    "Длительность",
-
-                    "",
-
-                    durLabels,
-
-                    nullptr, nullptr, {}, "",
-
-                    false,
-
-                    false
-
-                );
-
-                durBar->setSimpleCallback([](s16 /*value*/, s16 index) {
-
-                    if (index < 0) return;
-
-                    const u32 ms = 1500u + static_cast<u32>(index) * 500u;
-
-                    setIniFileValue(RYZHAND_CONFIG_INI_PATH, RYZHAND_PROJECT_NAME,
-
-                                    "notify_duration_ms", ult::to_string(ms));
-
-                });
-
-                durBar->setProgress(initialDurStep);
-
-                list->addItem(durBar);
-
-            }
-
-            // Максимум одновременно видимых уведомлений (upstream v2.4.5).
-
-            {
-
-                const auto maxNotifIt = ryazhahandSection.find("max_notifications");   // (section loaded above)
-
-                const std::string maxNotifIniStr = maxNotifIt != ryazhahandSection.end() ? maxNotifIt->second : std::string();
-
-                const int maxNotifCurrent = std::max(1, std::min(ult::stoi(maxNotifIniStr.empty() ? "8" : maxNotifIniStr), 8));
-
-
-
-                const int sliderMax = tsl::NotificationPrompt::MAX_VISIBLE;
-
-                std::vector<std::string> notifLabels;
-
-                for (int i = 1; i <= sliderMax; ++i)
-
-                    notifLabels.push_back(std::to_string(i));
-
-                auto* notifTrackbar = new tsl::elm::NamedStepTrackBarV2(
-
-                    MAX_SLOTS, "", notifLabels,
-
-                    nullptr, nullptr, {}, "",
-
-                    true,
-
-                    false
-
-                );
-
-                // Callback ДО setProgress (см. комментарий выше про legacy ветку).
-
-                notifTrackbar->setSimpleCallback([](s16 /*value*/, s16 index) {
-
-                    const int newVal = static_cast<int>(index) + 1;
-
-                    const int clamped = std::max(1, std::min(newVal, tsl::NotificationPrompt::MAX_VISIBLE));
-
-                    setRyzhandConfig("max_notifications", std::to_string(clamped));
-
-                    tsl::maxNotifications = clamped;
-
-                });
-
-                notifTrackbar->setProgress(static_cast<u8>(maxNotifCurrent - 1));
-
-                notifTrackbar->disableClickAnimation();
-
-                list->addItem(notifTrackbar);
-
-            }
-
-            // Очистить историю уведомлений (стереть все *.notify в NOTIFICATIONS_PATH).
-
-            {
-
-                auto* clearItem = new tsl::elm::CompactListItem("Очистить историю", "");
-
-                clearItem->setClickListener([clearItem](u64 keys) {
-
-                    if (runningInterpreter.load(acquire)) return false;
-
-                    if (!((keys & KEY_A) && !(keys & ~KEY_A & ALL_KEYS_MASK))) return false;
-
-                    {
-
-                        std::lock_guard<std::mutex> jsonLock(tsl::notificationJsonMutex);
-
-                        deleteFileOrDirectoryByPattern(ult::NOTIFICATIONS_PATH + "*.notify");
-
-                    }
-
-                    clearItem->setValue(CHECKMARK_SYMBOL);
-
-                    if (tsl::notification) {
-
-                        tsl::notification->showNow("История очищена");
-
-                    }
-
-                    return true;
-
-                });
-
-                list->addItem(clearItem);
-
-            }
-
-            // ═══ ЗВУК И ВИБРАЦИЯ ═══
-
-            // Общий мастер-mute + раздельные toggle на категорию.
-
-            // ult::use*Sound гасит отдельно навигацию / подтверждение /
-
-            // отмену / стену; работают поверх useSoundEffects.
-
-            addHeader(list, "ЗВУК И ВИБРАЦИЯ");
-
-            if (!ult::limitedMemory) {
-
-                useSoundEffects = getBoolValue("sound_effects", false);
-
-                createToggleListItem(list, SOUND_EFFECTS, useSoundEffects, "sound_effects");
-
-                // Per-event mute. Дефолт true, чтобы не выключать
-
-                // звуки никому при апгрейде. Хранятся в той же секции
-
-                // ryzhand/ ini-файла. Метки берутся из lang/ через
-
-                // getTranslated -- ключи SOUND_* в каждом локали.
-
-                ult::useNavigationSound = getBoolValue("sound_navigation", true);
-
-                createToggleListItem(list, SOUND_NAVIGATION, ult::useNavigationSound, "sound_navigation");
-
-                ult::useEnterSound = getBoolValue("sound_enter", true);
-
-                createToggleListItem(list, SOUND_ENTER, ult::useEnterSound, "sound_enter");
-
-                ult::useExitSound = getBoolValue("sound_exit", true);
-
-                createToggleListItem(list, SOUND_EXIT, ult::useExitSound, "sound_exit");
-
-                ult::useWallSound = getBoolValue("sound_wall", true);
-
-                createToggleListItem(list, SOUND_WALL, ult::useWallSound, "sound_wall");
-
-            }
-
-            // Отклик кнопок и касаний — раздельно (Ultrahand 2.6); по умолчанию — прежний haptic_feedback.
-
-            useButtonHaptics = getBoolValue("button_haptics", getBoolValue("haptic_feedback", false));
-
-            createToggleListItem(list, BUTTON_HAPTICS, useButtonHaptics, "button_haptics");
-
-            useTouchHaptics = getBoolValue("touch_haptics", getBoolValue("haptic_feedback", true));
-
-            createToggleListItem(list, TOUCH_HAPTICS, useTouchHaptics, "touch_haptics");
-
-            // Home Shortcut: «+» или касание логотипа на главной странице настроек — выйти и нажать HOME.
-
-            useHomeShortcut = getBoolValue("home_shortcut", true);
-
-            createToggleListItem(list, HOME_SHORTCUT, useHomeShortcut, "home_shortcut");
-
-            // ═══ УПРАВЛЕНИЕ ═══
-
-            // Время удержания A для команд с подтверждением.
-
-            // 500-5000 мс, шаг 500. ult::holdDurationMs читается на
-
-            // каждый кадр в processHold, изменение применяется сразу.
-
-            addHeader(list, "УПРАВЛЕНИЕ");
-
-            {
-
-                // По умолчанию 4000 мс.
-
-                auto holdIt = ryazhahandSection.find("hold_duration");
-
-                u64 currentHoldMs = (holdIt != ryazhahandSection.end())
-
-                    ? static_cast<u64>(std::max(500, std::min(5000, ult::stoi(holdIt->second))))
-
-                    : 4000ull;
-
-                ult::holdDurationMs = currentHoldMs;
-
-                // 0.5, 1.0, 1.5, ... 5.0 секунды -- 10 шагов.
-
-                static std::vector<std::string> holdLabels;
-
-                if (holdLabels.empty()) {
-
-                    for (int i = 1; i <= 10; i++) {
-
-                        char buf[8];
-
-                        snprintf(buf, sizeof buf, "%.1fс", i * 0.5);
-
-                        holdLabels.emplace_back(buf);
-
-                    }
-
-                }
-
-                const u8 initialHoldStep = std::min<u8>(static_cast<u8>(currentHoldMs / 500 - 1), 9);
-
-                auto* holdBar = new tsl::elm::NamedStepTrackBarV2(
-
-                    "Время удержания",
-
-                    "",
-
-                    holdLabels,
-
-                    nullptr, nullptr, {}, "",
-
-                    false,
-
-                    false
-
-                );
-
-                // Callback до setProgress -- иначе ползунок съезжает после re-entry в меню.
-
-                holdBar->setSimpleCallback([](s16 /*value*/, s16 index) {
-
-                    if (index < 0) return;
-
-                    const u64 ms = static_cast<u64>((index + 1) * 500);
-
-                    ult::holdDurationMs = ms;
-
-                    setRyzhandConfig("hold_duration", ult::to_string(ms));
-
-                });
-
-                holdBar->setProgress(initialHoldStep);
-
-                list->addItem(holdBar);
-
-            }
-
-            // Stick Navigation (upstream v2.4.5): навигация по меню левым стиком.
-
-            ult::useStickNavigation = getBoolValue("stick_navigation", true);
-
-            createToggleListItem(list, STICK_NAVIGATION, ult::useStickNavigation, "stick_navigation");
-
-            // ═══ ИНТЕРФЕЙС ═══
-
-            // Все настройки, влияющие на внешний вид и поведение UI,
-
-            // собраны здесь. Раньше были разбросаны по 3 секциям
-
-            // (ИНТЕРФЕЙС / MENU_SETTINGS / THEME_SETTINGS) и юзеру
-
-            // приходилось скроллить весь экран чтобы их найти.
-
-            addHeader(list, "ИНТЕРФЕЙС");
-
-            addDescription(list, INTERFACE_OVERVIEW_DESC);
-
-            // -- внешний вид --
-
-            useDynamicLogo = getBoolValue("dynamic_logo", true); // TRUE_STR default
-
-            createToggleListItem(list, DYNAMIC_LOGO, useDynamicLogo, "dynamic_logo");
-
-            // v2.5.0: стиль Switch 2 (скруглённый курсор/pill-тумблеры/radio-метки)
-
-            // + анимация рамок таблиц пакетов.
-
-            useSwitch2Style = getBoolValue("switch_2_style", true);
-
-            createToggleListItem(list, SWITCH_2_STYLE, useSwitch2Style, "switch_2_style");
-
-            useDynamicTableColors = getBoolValue("dynamic_tables", true);
-
-            createToggleListItem(list, DYNAMIC_TABLES, useDynamicTableColors, "dynamic_tables");
-
-            useSelectionBG = getBoolValue("selection_bg", true);
-
-            createToggleListItem(list, SELECTION_BACKGROUND, useSelectionBG, "selection_bg", false, true);
-
-            useSelectionText = getBoolValue("selection_text", false);
-
-            createToggleListItem(list, SELECTION_TEXT, useSelectionText, "selection_text", false, true);
-
-            useSelectionValue = getBoolValue("selection_value", false);
-
-            createToggleListItem(list, SELECTION_VALUE, useSelectionValue, "selection_value", false, true);
-
-            // -- эффекты переходов --
-
-            transitionEffectEnabled = getBoolValue("transition_effect", true);
-
-            createToggleListItem(list, STAIRCASE_EFFECT, transitionEffectEnabled, "transition_effect");
-
-            // -- навигация и взаимодействие --
-
-            useOpaqueScreenshots = getBoolValue("opaque_screenshots", true);
-
-            createToggleListItem(list, OPAQUE_SCREENSHOTS, useOpaqueScreenshots, "opaque_screenshots");
-
-            useSwipeToOpen = getBoolValue("swipe_to_open", true);
-
-            createToggleListItem(list, SWIPE_TO_OPEN, useSwipeToOpen, "swipe_to_open");
-
-            rightAlignmentState = useRightAlignment = getBoolValue("right_alignment");
-
-            createToggleListItem(list, RIGHT_SIDE_MODE, useRightAlignment, "right_alignment");
-
-            // PAGE_SWAP -- swap направления листания страниц.
-
-            usePageSwap = getBoolValue("page_swap", false);
-
-            createToggleListItem(list, PAGE_SWAP, usePageSwap, "page_swap", false, true);
-
-            addHeader(list, "ОБНОВЛЕНИЯ");
-
-            addDescription(list, UPDATES_OVERVIEW_DESC);
-
-            // Авто-синхронизация часов по NTP перед загрузками -- логически
-
-            // относится к обновлениям/загрузкам, поэтому в этой секции.
-
-            useAutoNTPSync = getBoolValue("auto_ntp_sync", true);
-
-            createToggleListItem(list, NTP_SYNC_DOWNLOADS, useAutoNTPSync, "auto_ntp_sync");
-
-            enableUpdateScanner = getBoolValue("update_scanner", false);
-
-            createToggleListItem(list, "Сканер обновлений", enableUpdateScanner, "update_scanner");
-
-            // Явная кнопка "Проверить сейчас". Скан уходит в ФОНОВЫЙ поток --
-
-            // UI не зависает; статус ("Сканирую..."/"Готово") обновляется при
-
-            // следующем открытии экрана/перерисовке по g_updateScanState.
-
-            {
-
-                auto* scanNowItem = new tsl::elm::CompactListItem("Проверить обновления");
-
-                const auto st = g_updateScanState.load();
-
-                scanNowItem->setValue(st == UpdateScanState::Downloading ? "Сканирую..."
-
-                                      : st == UpdateScanState::Done       ? "Готово" : "");
-
-                scanNowItem->setClickListener([scanNowItem](u64 keys) {
-
-                    if (!(keys & HidNpadButton_A)) return false;
-
-                    if (g_updateScanState.load() == UpdateScanState::Downloading) return true; // уже идёт
-
-                    scanNowItem->setValue("Сканирую...");
-
-                    startOverlayUpdateScan();   // не блокирует: спавнит detached-поток
-
-                    return true;
-
-                });
-
-                list->addItem(scanNowItem);
-
-            }
 
             addHeader(list, MENU_SETTINGS);
 
-            hidePackages = getBoolValue("hide_packages", false); // FALSE_STR default
+            // Несовместимые оверлеи бывают только там, где на них смотрит загрузчик (последняя строка таблицы).
 
-            createToggleListItem(list, PACKAGES_MENU, hidePackages, "hide_packages", true, true, true);
+            addToggleRows(list, &ryazhahandSection, kMenu, std::size(kMenu) - (requiresLNY2 ? 0 : 1));
 
-            hideUserGuide = getBoolValue("hide_user_guide", false); // FALSE_STR default
 
-            createToggleListItem(list, USER_GUIDE, hideUserGuide, "hide_user_guide", true, true, true);
 
-            hideHidden = getBoolValue("hide_hidden", false); // FALSE_STR default
+            addHeader(list, HOME_LIGHT);
 
-            createToggleListItem(list, SHOW_HIDDEN, hideHidden, "hide_hidden", true, true);
+            addHomeLightBars(list);
 
-            hideDelete = getBoolValue("hide_delete", false); // FALSE_STR default
 
-            createToggleListItem(list, SHOW_DELETE, hideDelete, "hide_delete", true);
 
-            if (requiresLNY2) {
+            addHeader(list, SOFTWARE_UPDATE);
 
-                hideUnsupported = getBoolValue("hide_unsupported", false); // FALSE_STR default
+            addToggleRows(list, &ryazhahandSection, kUpdates);
 
-                createToggleListItem(list, SHOW_UNSUPPORTED, hideUnsupported, "hide_unsupported", true, true, true);
+            auto* checkItem = new tsl::elm::CompactListItem(CHECK_UPDATES, "", true);
 
-            }
+            checkItem->setClickListener([this](u64 keys) {
 
-            // page_swap переехал в "ИНТЕРФЕЙС" -- семантически про навигацию по меню.
+                if (runningInterpreter.load(acquire)) return false;
 
-            usePageSwap = getBoolValue("page_swap", false); // FALSE_STR default
+                if (!((keys & KEY_A) && !(keys & ~KEY_A & ALL_KEYS_MASK))) return false;
 
-            // Версии в списках переключаются в Настройках темы (use*Versions); hide_overlay_versions /
+                m_updateCheck.start();
 
-            // hide_package_versions — только ключи config.ini, без пункта в меню.
+                return true;
 
-            hideOverlayVersions = getBoolValue("hide_overlay_versions", false);
+            });
 
-            hidePackageVersions = getBoolValue("hide_package_versions", false);
+            list->addItem(checkItem);
 
-            cleanVersionLabels = getBoolValue("clean_version_labels", false); // FALSE_STR default
+            // Под кнопкой — что она делает, а после проверки — её итог
 
-            createToggleListItem(list, CLEAN_VERSIONS, cleanVersionLabels, "clean_version_labels", false, true, true);
+            auto* checkResult = new tsl::elm::CompactDescription(UPDATES_OVERVIEW_DESC);
 
-            addHeader(list, THEME_SETTINGS);
+            list->addItem(checkResult);
 
-            // dynamic_logo / selection_bg / selection_text / selection_value переехали
-
-            // в "ИНТЕРФЕЙС" -- они всегда касаются того как выглядит интерфейс,
-
-            // а не темы как таковой. Здесь оставляем только version-toggle'ы.
-
-            useDynamicLogo = getBoolValue("dynamic_logo", true);
-
-            useSelectionBG = getBoolValue("selection_bg", true);
-
-            useSelectionText = getBoolValue("selection_text", false);
-
-            useSelectionValue = getBoolValue("selection_value", false);
-
-            useLibryazhahandTitles = getBoolValue("libryazhahand_titles", false); // FALSE_STR default
-
-            createToggleListItem(list, LIBRYZHAND_TITLES, useLibryazhahandTitles, "libryazhahand_titles", false, true);
-
-            useLibryazhahandVersions = getBoolValue("libryazhahand_versions", true); // TRUE_STR default
-
-            createToggleListItem(list, LIBRYZHAND_VERSIONS, useLibryazhahandVersions, "libryazhahand_versions", false, true);
-
-            usePackageTitles = getBoolValue("package_titles", false); // TRUE_STR default
-
-            createToggleListItem(list, PACKAGE_TITLES, usePackageTitles, "package_titles", false, true);
-
-            usePackageVersions = getBoolValue("package_versions", true); // TRUE_STR default
-
-            createToggleListItem(list, PACKAGE_VERSIONS, usePackageVersions, "package_versions", false, true);
-
-            // Стекло (libglass): кадр выводит видеочип, под меню и оверлеями — живой размытый кадр игры. Сила — ползунок:
-
-            // Выкл (без видеочипа) · 1…8, по умолчанию 5. На лету здесь и в панели sys-quick,
-
-            // другие оверлеи прочтут glass_strength при запуске; glass_blur рядом — для сборок без glass_strength.
-
-            useGlassBlur = getBoolValue("glass_blur", true); // TRUE_STR default
-
-            {
-
-                static std::vector<std::string> glassLabels;
-
-                if (glassLabels.empty()) glassLabels = { OFF, "1", "2", "3", "4", "5", "6", "7", "8" };
-
-                auto* glassBar = new tsl::elm::NamedStepTrackBarV2(GLASS_BLUR, "", glassLabels,
-
-                    nullptr, nullptr, {}, "", false, false);
-
-                glassBar->setSimpleCallback([](s16 /*value*/, s16 index) {
-
-                    if (index < 0) return;
-
-                    if (ryzGlassSetStrength) ryzGlassSetStrength(static_cast<u8>(index));
-
-                    else if (ryzGlassSetEnabled) ryzGlassSetEnabled(index > 0);
-
-                    useGlassBlur = index > 0;
-
-                    setIniFileValue(RYZHAND_CONFIG_INI_PATH, RYZHAND_PROJECT_NAME, "glass_strength", ult::to_string(index));
-
-                    setIniFileValue(RYZHAND_CONFIG_INI_PATH, RYZHAND_PROJECT_NAME, "glass_blur", index > 0 ? TRUE_STR : FALSE_STR);
-
-                });
-
-                int strength = 5;
-
-                const std::string saved = parseValueFromIniSection(RYZHAND_CONFIG_INI_PATH, RYZHAND_PROJECT_NAME, "glass_strength");
-
-                if (!saved.empty()) strength = std::clamp(ult::stoi(saved), 0, 8);
-
-                else if (!useGlassBlur) strength = 0;
-
-                glassBar->setProgress(static_cast<u8>(strength));
-
-                list->addItem(glassBar);
-
-            }
+            m_updateCheck.attach(checkItem, checkResult);
 
         }
 
@@ -7885,6 +6941,8 @@ public:
                                              (dropdownSelection == "systemMenu")    ? TOOLS : SETTINGS;
 
             else            pageLeftLabel  = (dropdownSelection == "wallpaperSettingsMenu") ? WALLPAPER :
+
+                                             (dropdownSelection == "soundSettingsMenu")     ? SOUNDS :
 
                                              (dropdownSelection == "toolsMenu")             ? SYSTEM : THEME;
 
@@ -7998,14 +7056,6 @@ public:
 
         applyHomeLedPatternForKeys(keysDown, keysHeld);
 
-        // Покадровый прогресс скана обновлений (кнопка "Проверить" -- в этом
-
-        // меню). No-op, если скан не запущен. Главный поток, без фриза.
-
-        tickOverlayUpdateScan();
-
-        
-
         serviceResultFooterRestore(this);
 
 
@@ -8051,6 +7101,8 @@ public:
         }
 
         if (handleGoBackAfter()) return true;
+
+        m_updateCheck.step();
 
         // Recovery guard: if both navigation flags went false while this GUI is on top
 
@@ -8496,7 +7548,7 @@ public:
 
                 if (state && tsl::notification) {
 
-                    tsl::notification->showNow(NOTIFY_HEADER+FORCED_SUPPORT_WARNING, 20);
+                    tsl::notification->showNow(tsl::NotificationKind::Warning, NOTIFY_HEADER+FORCED_SUPPORT_WARNING, 20);
 
                 }
 
@@ -8766,7 +7818,7 @@ public:
 
                 {
 
-                    auto* tileItem = new tsl::elm::CompactToggleListItem("В меню HOME", tsl::dock::tilePinned(entryName), ON, OFF);
+                    auto* tileItem = new tsl::elm::CompactToggleListItem(ON_HOME_MENU, tsl::dock::tilePinned(entryName), ON, OFF);
 
                     tileItem->setStateChangedListener([this, tileItem](bool state) {
 
@@ -8780,9 +7832,7 @@ public:
 
                         if (tsl::notification)
 
-                            tsl::notification->showNow(NOTIFY_HEADER + std::string(rc < 0 ? "В меню HOME уже 6 плиток"
-
-                                                                                           : "Плитка не записалась: карта занята"), 22);
+                            tsl::notification->showNow(tsl::NotificationKind::Error, NOTIFY_HEADER + (rc < 0 ? HOME_TILES_FULL : HOME_TILE_FAILED), 22);
 
                     });
 
@@ -15858,34 +14908,6 @@ public:
 
         applyHomeLedPatternForKeys(keysDown, keysHeld);
 
-        // Прогресс сканера обновлений тикаем, но НЕ запускаем сканирование
-
-        // автоматически при заходе в Packages: startOverlayUpdateScan
-
-        // делает синхронные downloadFile() в цикле и блокирует
-
-        // curl-канал на 10-30 секунд -- из-за этого пользователь не
-
-        // может скачать ничего из своих пакетов. Сканирование —
-
-        // только по явному нажатию кнопки "Проверить сейчас" в
-
-        // настройках; полностью отключённый toggle всё ещё гасит
-
-        // даже это.
-
-        if (inPackagesPage.load(std::memory_order_acquire) && dropdownSection.empty()) {
-
-            if (!enableUpdateScanner) {
-
-                g_updateScanArmedForPackages = false;
-
-            }
-
-            tickOverlayUpdateScan();
-
-        }
-
         serviceResultFooterRestore(this);
 
         
@@ -17308,8 +16330,6 @@ public:
 
         inPackagesPage.store(false, std::memory_order_release);
 
-        g_updateScanArmedForPackages = false;
-
         bool noClickableItems = false;
 
         addHeader(list, (!inHiddenMode.load(std::memory_order_acquire) ? OVERLAYS : HIDDEN_OVERLAYS)+" "+DIVIDER_SYMBOL+" \uE0E3 "+SETTINGS+" "+DIVIDER_SYMBOL+" \uE0E2 "+FAVORITE);
@@ -17654,7 +16674,7 @@ public:
 
                 listItem->setDragPayload(overlayFileName, overlayName);  // зажать и тащить в меню HOME — плитка sys-quick
 
-                if (overlayVersionsShown()) {
+                if (!hideOverlayVersions) {
 
                     displayVersion = getFirstLongEntry(overlayVersion);
 
@@ -17676,7 +16696,7 @@ public:
 
                     jumpItemName = newOverlayName;
 
-                    jumpItemValue = overlayVersionsShown() ? displayVersion : "";
+                    jumpItemValue = !hideOverlayVersions ? displayVersion : "";
 
                     jumpItemExactMatch.store(true, std::memory_order_release);
 
@@ -17698,7 +16718,7 @@ public:
 
                     jumpItemName = newOverlayName;
 
-                    jumpItemValue = overlayVersionsShown() ? displayVersion : "";
+                    jumpItemValue = !hideOverlayVersions ? displayVersion : "";
 
                     jumpItemExactMatch.store(true, std::memory_order_release);
 
@@ -17800,7 +16820,7 @@ public:
 
                             if (tsl::notification) {
 
-                                tsl::notification->showNow(ult::NOTIFY_HEADER+INCOMPATIBLE_WARNING, 22);
+                                tsl::notification->showNow(tsl::NotificationKind::Warning, ult::NOTIFY_HEADER+INCOMPATIBLE_WARNING, 22);
 
                             }
 
@@ -17822,7 +16842,7 @@ public:
 
                         jumpItemName = buildOverlayReturnName(!newStarred, overlayFileName, overlayName);
 
-                        jumpItemValue = overlayVersionsShown() ? displayVersion : "";
+                        jumpItemValue = !hideOverlayVersions ? displayVersion : "";
 
                         jumpItemExactMatch.store(true, std::memory_order_release);
 
@@ -17838,7 +16858,7 @@ public:
 
                         returnJumpItemName = buildOverlayReturnName(newStarred, overlayFileName, overlayName);
 
-                        returnJumpItemValue = overlayVersionsShown() ? displayVersion : "";
+                        returnJumpItemValue = !hideOverlayVersions ? displayVersion : "";
 
 
 
@@ -17854,7 +16874,7 @@ public:
 
                         returnJumpItemName = buildOverlayReturnName(newStarred, overlayFileName, overlayName);
 
-                        returnJumpItemValue = overlayVersionsShown() ? displayVersion : "";
+                        returnJumpItemValue = !hideOverlayVersions ? displayVersion : "";
 
                         return true;
 
@@ -18202,7 +17222,7 @@ public:
 
                 std::string displayVersion;
 
-                if (packageVersionsShown()) {
+                if (!hidePackageVersions) {
 
                     displayVersion.reserve(64);
 
@@ -18210,7 +17230,7 @@ public:
 
                     listItem->setValue(displayVersion, true);
 
-                    listItem->setBaseValueColor(usePackageVersions ? tsl::ultPackageVersionTextColor : tsl::packageVersionTextColor);
+                    listItem->setBaseValueColor(tsl::ultPackageVersionTextColor);
 
                 }
 
@@ -18232,7 +17252,7 @@ public:
 
                     jumpItemName = displayName;
 
-                    jumpItemValue = packageVersionsShown() ? displayVersion : "";
+                    jumpItemValue = !hidePackageVersions ? displayVersion : "";
 
                     jumpItemExactMatch.store(false, std::memory_order_release);
 
@@ -18324,7 +17344,7 @@ public:
 
                         returnJumpItemName = buildReturnName(newStarred, packageName, newPackageName);
 
-                        returnJumpItemValue = packageVersionsShown() ? displayVersion : "";
+                        returnJumpItemValue = !hidePackageVersions ? displayVersion : "";
 
                         jumpItemName = jumpItemValue = "";
 
@@ -18371,114 +17391,6 @@ public:
             bool usingPages = false;
 
             const PackageHeader packageHeader = getPackageHeaderFromIni(PACKAGE_PATH);
-
-            // Show updates block first on Packages root (guide/updates screen)
-
-            if (dropdownSection.empty()) {
-
-                {
-
-                    const std::string v = parseValueFromIniSection(RYZHAND_CONFIG_INI_PATH, RYZHAND_PROJECT_NAME, "update_scanner");
-
-                    // Default off (см. определение enableUpdateScanner — синхронный
-
-                    // сканер блокировал загрузки пакетов).
-
-                    enableUpdateScanner = v.empty() ? false : (v != FALSE_STR);
-
-                }
-
-                if (!enableUpdateScanner) {
-
-                    setUpdateInfoText("Сканер обновлений отключен");
-
-                    g_updateScanArmedForPackages = false;
-
-                } else {
-
-                    // Сканер ВКЛ != "сканируй каждый кадр": сканирование
-
-                    // блокирует curl на 10-30с, в это время пользователь
-
-                    // не может скачать пакет своим download-командой.
-
-                    // Тут просто показываем подсказку, что нужно открыть
-
-                    // настройки и явно нажать "Проверить обновления".
-
-                    if (g_updateScanState.load() == UpdateScanState::Idle) {
-
-                        setUpdateInfoText("Откройте Настройки → Проверить обновления");
-
-                    }
-
-                }
-
-                // Ensure the updates block always has visible lines/text.
-
-                // Лок на весь блок: фон-поток скана может писать в эти же
-
-                // векторы через setUpdateInfoText, а drawTable их читает.
-
-                addHeader(list, "ОБНОВЛЕНИЯ");
-
-                {
-
-                    ensureUpdateInfoMinLines(1);
-
-                    if (!g_updateSectionLines.empty() && g_updateSectionLines[0].empty()) {
-
-                        if (!enableUpdateScanner) {
-
-                            g_updateSectionLines[0] = "Сканер обновлений отключен";
-
-                        } else if (g_updateScanState.load() == UpdateScanState::Downloading) {
-
-                            g_updateSectionLines[0] = "Сканирую...";
-
-                        } else {
-
-                            g_updateSectionLines[0] = "Нет данных";
-
-                        }
-
-                    }
-
-                    std::vector<std::vector<std::string>> dummyTableData;
-
-                    // This is a free-form status card, not a two-column data table.
-
-                    // Let the renderer wrap the translated UTF-8 text first so both
-
-                    // the element and its border are sized from the real line count.
-
-                    // A small accent inset keeps long messages away from the border;
-
-                    // disabling table scrolling prevents the card from swallowing
-
-                    // focus/touch gestures intended for the package list below it.
-
-                    drawTable(list, dummyTableData, g_updateSectionLines, g_updateInfoLines,
-
-                              ult::stoi(USERGUIDE_OFFSET), 22, 14, 5,
-
-                              DEFAULT_STR, DEFAULT_STR, DEFAULT_STR, LEFT_STR,
-
-                              false, true, false, false, AUTO_STR, false);
-
-                }
-
-                addGap(list, 12);
-
-            }
-
-            else {
-
-                // Leaving Packages root -> allow re-scan next time we enter
-
-                g_updateScanArmedForPackages = false;
-
-            }
 
             if (!hideUserGuide && dropdownSection.empty()) addHelpInfo(list);
 
@@ -19142,6 +18054,8 @@ void initializeSettingsAndDirectories() {
 
     ensureDefault("hide_clock",               FALSE_STR);
 
+    ensureDefault("hide_network",             sec.at("hide_clock"));   // до 12.2026 значок сети прятался вместе с часами
+
     ensureDefault("hide_battery",             TRUE_STR);
 
     ensureDefault("hide_pcb_temp",            TRUE_STR);
@@ -19228,17 +18142,31 @@ void initializeSettingsAndDirectories() {
 
     setDefaultValue("clean_version_labels",   FALSE_STR, cleanVersionLabels);
 
+    // Версии в списках прятали по два ключа на список; остался один.
+
+    for (const auto& [oldKey, hideKey] : { std::pair{"libryazhahand_versions", "hide_overlay_versions"},
+
+                                           std::pair{"package_versions", "hide_package_versions"} }) {
+
+        const auto old = sec.find(oldKey);
+
+        if (old == sec.end()) continue;
+
+        if (old->second == FALSE_STR) sec[hideKey] = TRUE_STR;
+
+        sec.erase(old);
+
+        needsUpdate = true;
+
+    }
+
     setDefaultValue("hide_overlay_versions",  FALSE_STR, hideOverlayVersions);
 
     setDefaultValue("hide_package_versions",  FALSE_STR, hidePackageVersions);
 
     setDefaultValue("libryazhahand_titles",    FALSE_STR, useLibryazhahandTitles);
 
-    setDefaultValue("libryazhahand_versions",  TRUE_STR,  useLibryazhahandVersions);
-
     setDefaultValue("package_titles",         FALSE_STR, usePackageTitles);
-
-    setDefaultValue("package_versions",       TRUE_STR,  usePackageVersions);
 
     setDefaultValue("in_package_titles",      FALSE_STR, useInPackageTitles);
 
@@ -19298,7 +18226,7 @@ void initializeSettingsAndDirectories() {
 
     }
 
-    // Форк-ключи: per-event звуки, LED, сканер обновлений, notify-категории.
+    // Форк-ключи: per-event звуки, LED, notify-категории.
 
     ensureDefault("sound_navigation",   TRUE_STR);
 
@@ -19320,7 +18248,13 @@ void initializeSettingsAndDirectories() {
 
     setDefaultValue("transition_effect", TRUE_STR,  transitionEffectEnabled);
 
-    setDefaultValue("update_scanner",    FALSE_STR, enableUpdateScanner);
+    if (sec.erase("update_scanner")) {   // вместо него — кнопка «Проверить обновления»; его загрузки оставались на карте
+
+        deleteFileOrDirectoryByPattern(DOWNLOADS_PATH + "gh_*.json");
+
+        needsUpdate = true;
+
+    }
 
     ensureDefault("notify_info",        TRUE_STR);
 
@@ -19330,7 +18264,23 @@ void initializeSettingsAndDirectories() {
 
     ensureDefault("notify_error",       TRUE_STR);
 
-    ensureDefault("notify_duration_ms", "2500");
+    {   // Прежний notify_duration_ms никто не читал; 2500 в нём — просто записанное умолчание.
+
+        std::string duration = "0";
+
+        if (const auto old = sec.find("notify_duration_ms"); old != sec.end()) {
+
+            if (!old->second.empty() && old->second != "2500") duration = old->second;
+
+            sec.erase(old);
+
+            needsUpdate = true;
+
+        }
+
+        ensureDefault("notification_duration", duration);
+
+    }
 
     // Фактический язык юзера (дефолт ru провижинится выше).
 
@@ -19860,7 +18810,7 @@ public:
 
         if (firstBoot && tsl::notification && useStartupNotification) {
 
-            tsl::notification->showNow("  "+ ((!reloadingBoot) ? RYZHAND_HAS_STARTED : RYZHAND_HAS_RESTARTED));
+            tsl::notification->showNow(tsl::NotificationKind::Info, "  "+ ((!reloadingBoot) ? RYZHAND_HAS_STARTED : RYZHAND_HAS_RESTARTED));
 
         }
 
@@ -20031,14 +18981,6 @@ public:
         pendingExitPackage.store(false, std::memory_order_release); // consumed
 
         curl_global_cleanup(); // safe cleanup
-
-        if (g_socketReadyForHttp) {
-
-            socketExit();
-
-            g_socketReadyForHttp = false;
-
-        }
 
     }
 

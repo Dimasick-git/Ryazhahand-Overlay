@@ -5662,7 +5662,7 @@ bool applyPlaceholderReplacements(std::vector<std::string>& cmd, const std::stri
 
         // sepTier: '+ '= build metadata (sorts higher), '-'= pre-release (sorts lower),
 
-        //          '.'/'_'/' ' = neutral (extra segments = pre-release = lower)
+        //          '.'/'_'/'\0' = neutral (extra segments = pre-release = lower)
 
         static const auto sepTier = [](char c) -> int {
 
@@ -9368,19 +9368,39 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 
                     const std::string text = getUnquoted(cmd, 1);
 
+                    // type=info|success|warning|error may stand anywhere after the text: Settings > Notifications turns
+
+                    // kinds off. Without it the kind is found by the words of the message.
+
+                    tsl::NotificationKind kind = tsl::NotificationKind::Auto;
+
                     size_t argIdx = 2;
 
-                    // Helper: peek next arg, consume and advance only if predicate is true
+                    // The next positional arg ("" = none left)
+
+                    auto peek = [&]() -> std::string {
+
+                        for (; argIdx < cmdSize; ++argIdx) {
+
+                            std::string val = getUnquoted(cmd, argIdx);
+
+                            if (val.compare(0, 5, "type=") != 0) return val;
+
+                            kind = tsl::notificationKindFromName(std::string_view(val).substr(5));
+
+                        }
+
+                        return {};
+
+                    };
+
+                    // Consume the next arg only if the predicate is true for it
 
                     auto tryConsume = [&](auto pred) -> std::string {
 
-                        if (argIdx < cmdSize) {
+                        const std::string val = peek();
 
-                            const std::string val = getUnquoted(cmd, argIdx);
-
-                            if (pred(val)) { ++argIdx; return val; }
-
-                        }
+                        if (argIdx < cmdSize && pred(val)) { ++argIdx; return val; }
 
                         return {};
 
@@ -9402,7 +9422,11 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 
                     const std::string showTimeStr = tryConsume([](const std::string& s){ return s == TRUE_STR || s == FALSE_STR; });
 
-                    const std::string appId    = (argIdx < cmdSize) ? getUnquoted(cmd, argIdx) : "";
+                    const std::string appId    = peek();
+
+                    ++argIdx;
+
+                    peek();   // type= may be the last one
 
                     const bool hasTitle = !title.empty();
 
@@ -9434,7 +9458,7 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 
                                             alignment,
 
-                                            splitStr);
+                                            splitStr, {}, kind);
 
                 }
 
@@ -10828,11 +10852,11 @@ void backgroundInterpreter(void* workPtr) {
 
             if (commandSuccess.load(std::memory_order_acquire))
 
-                tsl::notification->showNow(NOTIFY_HEADER + TASK_IS_COMPLETE);
+                tsl::notification->showNow(tsl::NotificationKind::Success, NOTIFY_HEADER + TASK_IS_COMPLETE);
 
             else
 
-                tsl::notification->showNow(NOTIFY_HEADER + TASK_HAS_FAILED);
+                tsl::notification->showNow(tsl::NotificationKind::Error, NOTIFY_HEADER + TASK_HAS_FAILED);
 
         }
 

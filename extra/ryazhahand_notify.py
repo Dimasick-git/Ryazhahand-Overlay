@@ -17,9 +17,10 @@ FTP_USERNAME = "root"
 FTP_PASSWORD = ""
 REMOTE_PATH = "/config/ryazhahand/notifications/"
 
-def generate_and_upload_notify(text, font_size=28):
+def generate_and_upload_notify(text, font_size=28, kind=None):
     """
     Generates a notification JSON file with the given text and font size, then uploads it via FTP.
+    kind: "info", "success", "warning" or "error" -- what Settings > Notifications filters by; None = told by the words.
     """
     font_size = max(1, min(34, font_size))  # Clamp font size
 
@@ -33,6 +34,8 @@ def generate_and_upload_notify(text, font_size=28):
         "font_size": font_size,
         "priority": 10
     }
+    if kind:
+        notify_data["type"] = kind
 
     with open(local_file, "w") as f:
         json.dump(notify_data, f, indent=4)
@@ -167,7 +170,7 @@ if __name__ == "__main__":
         interactive_mode()
     else:
         if len(sys.argv) < 2:
-            print("Usage: python3 ryazhahand_notify.py 'Your notification text here' [font_size]")
+            print("Usage: python3 ryazhahand_notify.py 'Your notification text here' [font_size] [info|success|warning|error]")
             print("   or: python3 ryazhahand_notify.py -i   (interactive mode)")
             sys.exit(1)
 
@@ -181,4 +184,4 @@ if __name__ == "__main__":
         else:
             font_size = 28
 
-        generate_and_upload_notify(notification_text, font_size)
+        generate_and_upload_notify(notification_text, font_size, sys.argv[3] if len(sys.argv) >= 4 else None)
