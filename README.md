@@ -98,6 +98,7 @@ notify 'Привет из Ryzhand!'
 | --- | --- |
 | [`docs/UI_RU.md`](docs/UI_RU.md) | Навигация, комбинации клавиш, все разделы настроек и читалка TXT |
 | [`docs/PACKAGES_RU.md`](docs/PACKAGES_RU.md) | Формат `package.ini`, команды, условия, директивы и плейсхолдеры |
+| [`docs/NOTIFICATIONS_RU.md`](docs/NOTIFICATIONS_RU.md) | Как программе показать своё сообщение или ход загрузки поверх игры |
 | [`docs/RYAZHA_LED.md`](docs/RYAZHA_LED.md) | Архитектура Ryazha-LED, API `ryz::led`, формат `led.ini` и сборка sysmodule |
 | [`docs/INTEGRATION_RU.md`](docs/INTEGRATION_RU.md) | Интеграция с экосистемой Ryzha и библиотекой `libryazhahand` |
 | [`docs/CHANGELOG_RU.md`](docs/CHANGELOG_RU.md) | История изменений по релизам |

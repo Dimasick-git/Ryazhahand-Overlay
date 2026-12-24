@@ -17920,6 +17920,11 @@ void initializeSettingsAndDirectories() {
 
     createDirectory(NOTIFICATIONS_ICONS_PATH);
 
+    // Знак программам: здесь видны карточки с ходом работы — файлы .progress (docs/NOTIFICATIONS_RU.md)
+    if (const std::string flag = FLAGS_PATH + "NOTIFY_PROGRESS.flag"; !isFile(flag)) {
+        if (FILE* file = std::fopen(flag.c_str(), "w")) std::fclose(file);
+    }
+
     bool needsUpdate = false;
 
     std::map<std::string, std::map<std::string, std::string>> iniData;
